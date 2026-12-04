@@ -8,6 +8,8 @@ import sys
 import time
 
 CF_UNICODETEXT = 13
+CF_HDROP = 15
+BITMAP_FORMATS = (2, 8, 17)  # CF_BITMAP, CF_DIB, CF_DIBV5
 GMEM_MOVEABLE = 0x0002
 HWND_MESSAGE = -3
 # Opening these would run them rather than show them.
@@ -34,6 +36,8 @@ def api():
     user32.EmptyClipboard.restype = wintypes.BOOL
     user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
     user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+    user32.RegisterClipboardFormatW.restype = wintypes.UINT
     user32.GetClipboardData.argtypes = [wintypes.UINT]
     user32.GetClipboardData.restype = wintypes.HANDLE
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
@@ -92,6 +96,15 @@ def clipboard_get():
             return c.ctypes.wstring_at(pointer)
         finally:
             c.kernel32.GlobalUnlock(handle)
+
+
+def clipboard_has_image():
+    with Clipboard() as c:
+        available = c.user32.IsClipboardFormatAvailable
+        if available(CF_HDROP):
+            return False
+        png = c.user32.RegisterClipboardFormatW('PNG')
+        return any(available(fmt) for fmt in (*BITMAP_FORMATS, png) if fmt)
 
 
 def clipboard_set(text):
@@ -162,6 +175,8 @@ def run(request):
     action = request.get('action')
     if action == 'clipboard-get':
         return {'text': clipboard_get()}
+    if action == 'clipboard-image':
+        return {'image': clipboard_has_image()}
     if action == 'clipboard-set':
         delay = request.get('delay') or 0
         if not isinstance(delay, (int, float)) or not 0 <= delay <= 10:

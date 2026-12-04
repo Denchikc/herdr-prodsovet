@@ -9,6 +9,21 @@ spec.loader.exec_module(system)
 
 
 class ClipboardTests(unittest.TestCase):
+    def test_image_query_checks_formats_without_reading_clipboard_data(self):
+        for formats, expected in [
+            ({2}, True), ({8}, True), ({17}, True), ({49152}, True),
+            ({system.CF_UNICODETEXT}, False), ({system.CF_HDROP, 8}, False),
+        ]:
+            with self.subTest(formats=formats):
+                ctypes, user32, kernel32 = Mock(), Mock(), Mock()
+                user32.IsClipboardFormatAvailable.side_effect = formats.__contains__
+                user32.RegisterClipboardFormatW.return_value = 49152
+                with patch.object(system, 'api', return_value=(ctypes, user32, kernel32)):
+                    self.assertEqual(system.run({'action': 'clipboard-image'}), {'image': expected})
+                user32.GetClipboardData.assert_not_called()
+                user32.EmptyClipboard.assert_not_called()
+                user32.CloseClipboard.assert_called_once_with()
+
     def test_set_uses_window_owner_and_transfers_unicode_memory(self):
         win32 = Mock()
         win32.user32.CreateWindowExW.return_value = 123

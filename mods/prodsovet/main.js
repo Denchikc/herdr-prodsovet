@@ -27,6 +27,7 @@ import NewMenu from "./file-new-menu.js";
 import TabMenu from "./file-tab-menu.js";
 import SubAgentMenu from "./sub-menu.js";
 import { Issues } from "./issues.js";
+import { smartPaste } from "./smart-paste.js";
 
 
 function find(node, id) {
@@ -352,6 +353,7 @@ export default class ProdSovet extends View {
         else if (name === "open-project") openProjectDialog();
         else if (name === "next-tab") nextProjectTab(1);
         else if (name === "prev-tab") nextProjectTab(-1);
+        else if (name === "smart-paste") await smartPaste();
         else if (name === "new-menu" && advanced()) openSessionMenu();
         else if (name === "new-menu") openOverlay({ mod: "prodsovet", kind: "popup", width: 250, height: 512, props: { role: "new-menu" } });
         cx.notify();
