@@ -69,6 +69,8 @@ v0.7.0 was tested on macOS with Herdr App 0.1.18 and Core 0.1.22. The installer 
 project, and the current session is highlighted in place. The SESSIONS tab is the same
 agents as one flat list, by status or in your own order. `Cmd+N` opens a project on this
 or another machine; `+` starts a session, terminal or worktree.
+Expand Codex or Antigravity history under a local project to see its saved
+conversations. Herdr reads titles and project associations from each app's local index.
 
 **Agents you can read at a glance.** Every agent has an animated pixel mascot: it works,
 asks for attention, finishes and sleeps. Claude Code, Codex, Gemini, Hermes and

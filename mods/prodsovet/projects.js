@@ -10,6 +10,7 @@ import { px, current, hovered, glitchy, typed } from "./agency.js";
 import { mono, projectTile } from "./project-ui.js";
 import { openProjectDialog, openSessionMenu, preferredSpace } from "./project-context.js";
 import { pathKey, leaf, inspectCheckout, projectGroups } from "./project-model.js";
+import { ProjectHistory } from "./project-history.js";
 
 const CACHE = "projects.checkouts.v1";
 const FOLDS = "projects.folded.v1";
@@ -48,10 +49,15 @@ export class ProjectTree {
     this.queue = new Map();
     this.workers = 0;
     this.checked = new Map();
+    this.history = new ProjectHistory();
     this.pressed = null; // { kind, id, scope, moved } while a row is being dragged
     this.over = null;
     this.sync(cx);
-    cx.timer.every(15000, cx => { if (window().active) this.sync(cx); });
+    cx.timer.every(15000, cx => {
+      if (!window().active) return;
+      this.sync(cx);
+      this.history.refresh(cx);
+    });
   }
 
   entries(list = []) {
@@ -134,6 +140,7 @@ export class ProjectTree {
 
   render(cx, owner, list, withKids, collapsed, t, all) {
     this.sync(cx);
+    this.history.visible.clear();
     const entries = this.entries(list);
     // Recover only Herdr's managed path convention, with one unambiguous local
     // repository. Cached Git identity takes precedence; never match arbitrary basenames.
@@ -263,6 +270,7 @@ export class ProjectTree {
             if (c.meta.unavailable) part.push(h_flex().pl(10).pb(4).gap(6).items_center().font_family(mono()).text_size(10).text_color(t.blocked)
               .child(div().size(5).flex_none().bg(t.blocked)).child(L("Folder unavailable", "Папка недоступна")));
             part.push(v_flex().id(`checkout-content-${c.key}`).flex_none().min_w(0).children(c.members.flatMap(a => withKids(a, index.get(a.address)))));
+            if (!project.machine && c.root) part.push(...this.history.render(c, t));
           }
           if (!nested) { inside.push(...part); continue; }
           // A worktree branches off the project rail and carries its own rail.

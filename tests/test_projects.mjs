@@ -54,7 +54,8 @@ function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports)
 synth('herdr',host);
 synth('gpui-kit',{View:class {},div:()=>element(),svg:p=>element('svg').path(p),image:p=>element('image').path(p)});
 synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>({text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}})},Input:{new:()=>element('input')}});
-async function load(name){if(cache.has(name))return cache.get(name);const m=new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context:ctx,identifier:name});cache.set(name,m);await m.link((s,ref)=>load(s.startsWith('.')?path.resolve(path.dirname(ref.identifier),s):s));return m;}
+function source(name){if(!cache.has(name))cache.set(name,new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context:ctx,identifier:name}));return cache.get(name);}
+async function load(name){const m=source(name);if(m.status==='unlinked')await m.link((s,ref)=>source(s.startsWith('.')?path.resolve(path.dirname(ref.identifier),s):s));return m;}
 const model=await load(path.join(root,'mods/prodsovet/project-model.js'));await model.evaluate();
 const {inspectCheckout,projectGroups,pathKey}=model.namespace;
 const mod=await load(path.join(root,'mods/prodsovet/agents.js'));await mod.evaluate();
@@ -147,6 +148,83 @@ try {
  await test('unified view groups with stable roots even when first terminal is at home',()=>{
    assert.ok(byId(tree,pid));assert.ok(byId(tree,cid));assert.ok(!text(tree).includes('МАСТЕРСКАЯ'));assert.ok(text(tree).includes('ПРОЕКТЫ'));
    assert.ok(!byId(tree,'ag-shell'));assert.ok(!byId(tree,'project-tab-doc'));assert.ok(byId(tree,'ag-a1'));
+ });
+ await test('saved histories are local, load independently and resume exact IDs from their own folders',async()=>{
+   const saved=[sp,ps,ts,ag], savedState=new Map(state), queries=[], preflights=[];
+   const codex='01971234-abcd-7890-1234-abcde1234567', older='01971234-abcd-7890-1234-abcde1294568';
+   const agy='7e9fec49-4370-4047-91b3-98518f80b5ab', desktopOnly='2e4ffc09-d523-46e5-8500-27d270c4bf8f';
+   const mainHistory=`codex-history-${pathKey(null,repo)}`, worktreeHistory=`agy-history-${pathKey(null,wt)}`;
+   const recorded='\\\\?\\D:\\Папка проекта\\docs', cwd='D:\\Папка проекта\\docs';
+   let failHistory=false, failFolder=false;
+   sp=[...sp,{id:'remote-history',machine:'archive',folder:repo,tabs:[{id:'remote-history-tab'}]}];
+   ps=[...ps,{pane:'remote-history-pane',tab:'remote-history-tab',terminal:'archive/codex',program:{key:'codex'},title:codex,cwd}];
+   ts=[...ts,{address:'archive/codex',state:'live',program:{key:'codex'},argv:['codex','resume',codex]}];
+   execFixture=(cmd,args,opts)=>{
+     if(cmd==='test') return {code:0,stdout:''};
+     if(cmd==='git') return {code:1,stdout:'',stderr:'unavailable'};
+     if(args.includes('import sys; print(sys.version_info[0])')) return {code:0,stdout:'3'};
+     if(args.includes('pass')) { preflights.push(opts.cwd); return {code:failFolder?1:0,stdout:''}; }
+     const helper=args.find(x=>x.endsWith('-history.py'));
+     if(helper){
+       queries.push({helper:path.basename(helper),folder:args.at(-1),machine:opts?.on});
+       if(failHistory) return {code:1,stdout:''};
+       return {code:0,stdout:JSON.stringify(helper.endsWith('codex-history.py')
+         ? [{id:codex,title:'Последний диалог',cwd:recorded},{id:older,title:'Старый диалог',cwd:recorded},{id:'--last',title:'Invalid',cwd:recorded}]
+         : [{id:agy,title:'Сохранённый Antigravity',cwd:wt},{id:desktopOnly,title:'Desktop',cwd:wt,resumable:false}])};
+     }
+     throw Error(`Unexpected command ${cmd}`);
+   };
+   try {
+     const historyOwner=new mod.namespace.Agents();historyOwner.init({},cx);await flush();
+     const render=()=>historyOwner.render(cx);
+     let sidebar=render();
+     assert.ok(byId(sidebar,mainHistory));assert.ok(byId(sidebar,worktreeHistory));
+     assert.ok(!byId(sidebar,`codex-history-${pathKey('archive',repo)}`));
+     assert.ok(!byId(sidebar,`agy-history-${pathKey('archive',repo)}`));
+     assert.deepEqual(queries,[]);
+     byId(sidebar,mainHistory).events.on_key_down({key:'enter'},cx);
+     byId(sidebar,worktreeHistory).events.on_click({},cx);
+     await flush();sidebar=render();
+     assert.deepEqual(queries,[{helper:'codex-history.py',folder:repo,machine:undefined},{helper:'agy-history.py',folder:wt,machine:undefined}]);
+     assert.ok(text(byId(sidebar,`${mainHistory}-section`)).indexOf('Последний диалог') < text(byId(sidebar,`${mainHistory}-section`)).indexOf('Старый диалог'));
+     assert.ok(!byId(sidebar,`${mainHistory}---last`));
+     const desktopRow=byId(sidebar,`${worktreeHistory}-${desktopOnly}`);
+     assert.match(desktopRow.attrs.tooltip,/Откройте этот диалог в Antigravity Desktop/);
+     assert.equal(desktopRow.events.on_click,undefined);
+     calls.length=0;
+     const row=byId(sidebar,`${mainHistory}-${codex}`);
+     row.events.on_click({},cx);row.events.on_click({},cx);await flush();
+     assert.equal(calls.filter(c=>c.name==='tab.new').length,1);
+     assert.deepEqual(plain(calls.at(-1)),{name:'tab.new',args:{space:'main',folder:cwd,name:'Codex',argv:['codex','resume',codex]}});
+     assert.deepEqual(preflights,[cwd]);
+     calls.length=0;
+     byId(sidebar,`${worktreeHistory}-${agy}`).events.on_click({},cx);await flush();
+     assert.deepEqual(plain(calls.at(-1)),{name:'tab.new',args:{space:'wt',folder:wt,name:'Antigravity',argv:['agy','--conversation',agy]}});
+     ps=[...ps,{pane:'agy-live-pane',tab:'feature',terminal:'agy-live',program:{key:'agy'},title:'Сохранённый Antigravity',cwd:wt}];
+     ts=[...ts,{address:'agy-live',state:'live',program:{key:'agy'},argv:['C:\\Tools\\agy.exe','--conversation',agy]}];
+     calls.length=0;
+     byId(sidebar,`${worktreeHistory}-${agy}`).events.on_click({},cx);
+     assert.deepEqual(plain(calls),[{name:'pane.focus',args:{pane:'agy-live-pane'}}]);
+     calls.length=0;
+     ps=ps.map(p=>p.pane==='p1'?{...p,title:`Thread ID: ${older.slice(0,34)}… | Старый диалог`,cwd:recorded}:p);
+     byId(sidebar,`${mainHistory}-${older}`).events.on_click({},cx);await flush();
+     assert.deepEqual(plain(calls),[{name:'pane.focus',args:{pane:'p1'}}]);
+     calls.length=0;
+     ps=ps.map(p=>p.pane==='p1'?{...p,title:`Thread ID: ${older.slice(0,30)}… | Старый диалог`,cwd:recorded}:p);
+     failFolder=true;
+     byId(sidebar,`${mainHistory}-${older}`).events.on_click({},cx);await flush();
+     assert.ok(!calls.some(c=>c.name==='pane.focus'||c.name==='tab.new'));
+     assert.ok(calls.some(c=>c.notify?.level==='error'));
+     failHistory=true;
+     byId(sidebar,`${mainHistory}-refresh`).events.on_click({},cx);
+     byId(sidebar,`${mainHistory}-refresh`).events.on_click({},cx);
+     await flush();sidebar=render();
+     assert.equal(queries.length,3);
+     assert.ok(byId(sidebar,`${mainHistory}-${codex}`));
+     assert.match(text(byId(sidebar,`${mainHistory}-status`)),/Не удалось загрузить/);
+   } finally {
+     execFixture=null;[sp,ps,ts,ag]=saved;state.clear();for(const [k,v] of savedState)state.set(k,v);calls.length=0;tree=owner.render(cx);
+   }
  });
  await test('adopted sub-agent appears exactly once beneath its parent and navigation includes it',()=>{
    assert.equal(nodes(tree).filter(n=>n.attrs.id==='sub-a3').length,1);assert.equal(nodes(tree).filter(n=>n.attrs.id==='ag-a3').length,0);
