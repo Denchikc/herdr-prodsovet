@@ -224,7 +224,10 @@ class Status {
       parts.push(div().flex_none().text_color(color).child(`${key === "5h" ? L("5H", "5Ч") : L("7D", "7Д")} ${left}% ${L("left", "ост.")} ${resetIn(w.resets)}`.trim()));
     }
     if (!parts.length) return div().flex_none().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(`${label} -`);
-    return h_flex().flex_none().gap(5).items_center().child(div().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(label)).children(parts);
+    return h_flex().flex_none().gap(8).items_center().px(6).rounded(4)
+      .bg(t.popover).border_1().border_color(t.border)
+      .child(div().text_color(t.foreground).when(Boolean(tip), el => el.tooltip(tip)).child(label))
+      .children(parts);
   }
   // EN / RU: the whole ProdAdvice interface follows shared("ui.lang").
   language(t) {
