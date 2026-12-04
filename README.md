@@ -74,6 +74,8 @@ agents as one flat list, by status or in your own order. `Cmd+N` opens a project
 or another machine; `+` starts a session, terminal or worktree.
 Expand Codex or Antigravity history under a local project to see its saved
 conversations. Herdr reads titles and project associations from each app's local index.
+Open conversations are marked in history. Select one to focus its tab. To remove a closed
+conversation from local history, use the trash button beside its title and confirm the deletion.
 
 **Agents you can read at a glance.** Every agent has an animated pixel mascot: it works,
 asks for attention, finishes and sleeps. Claude Code, Codex, Gemini, Hermes and

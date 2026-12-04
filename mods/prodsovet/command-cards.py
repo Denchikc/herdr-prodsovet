@@ -154,7 +154,7 @@ def windows_codex_processes(root_pid):
     return started
 
 
-def process_thread(state, home, processes):
+def process_thread(state, home, processes, fallback=None):
     if not processes or not (logs := database(home, "logs")):
         return None
     state.execute("ATTACH DATABASE ? AS codex_logs", (logs,))
@@ -177,10 +177,10 @@ def process_thread(state, home, processes):
     finally:
         state.set_progress_handler(None, 0)
         state.execute("DETACH DATABASE codex_logs")
-    return next(iter(threads), None)
+    return next(iter(threads), fallback)
 
 
-def selected_rollout(home, terminal):
+def selected_thread(home, terminal, resume_thread=None):
     fg = terminal.get("foreground") or {}
     status = terminal.get("status") or {}
     folder = cwd_key(fg.get("cwd"))
@@ -200,15 +200,23 @@ def selected_rollout(home, terminal):
     with closing(sqlite3.connect(state, uri=True, timeout=1)) as conn:
         if not thread and WINDOWS:
             # shortcut: the PID-to-thread log fallback currently supports Windows, extend it for other systems when needed.
-            thread = process_thread(conn, home, windows_codex_processes(fg["pid"]))
+            thread = process_thread(conn, home, windows_codex_processes(fg["pid"]), resume_thread)
         if not thread or not re.fullmatch(UUID, thread):
             return None
         row = conn.execute("SELECT rollout_path, cwd FROM threads WHERE id = ? AND archived = 0", (thread.lower(),)).fetchone()
-    if not row or not row[0] or cwd_key(row[1]) != folder:
+    if not row or cwd_key(row[1]) != folder:
         return None
-    path = Path(row[0]).resolve(strict=True)
+    return fg["pid"], thread.lower(), row[0]
+
+
+def selected_rollout(home, terminal):
+    selected = selected_thread(home, terminal)
+    if not selected or not selected[2]:
+        return None
+    pid, thread, rollout = selected
+    path = Path(rollout).resolve(strict=True)
     if path.suffix == ".jsonl" and path.is_relative_to(home / "sessions"):
-        return fg["pid"], thread.lower(), path
+        return pid, thread, path
     return None
 
 

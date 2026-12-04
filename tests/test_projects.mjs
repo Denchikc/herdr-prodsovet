@@ -156,7 +156,7 @@ try {
    const agy='7e9fec49-4370-4047-91b3-98518f80b5ab', desktopOnly='2e4ffc09-d523-46e5-8500-27d270c4bf8f';
    const mainHistory=`codex-history-${pathKey(null,repo)}`, worktreeHistory=`agy-history-${pathKey(null,wt)}`;
    const recorded='\\\\?\\D:\\Папка проекта\\docs', cwd='D:\\Папка проекта\\docs';
-   let failHistory=false, failFolder=false;
+   let failHistory=false, failFolder=false, liveMap={}, deleted=[];
    sp=[...sp,{id:'remote-history',machine:'archive',folder:repo,tabs:[{id:'remote-history-tab'}]}];
    ps=[...ps,{pane:'remote-history-pane',tab:'remote-history-tab',terminal:'archive/codex',program:{key:'codex'},title:codex,cwd}];
    ts=[...ts,{address:'archive/codex',state:'live',program:{key:'codex'},argv:['codex','resume',codex]}];
@@ -165,6 +165,8 @@ try {
      if(cmd==='git') return {code:1,stdout:'',stderr:'unavailable'};
      if(args.includes('import sys; print(sys.version_info[0])')) return {code:0,stdout:'3'};
      if(args.includes('pass')) { preflights.push(opts.cwd); return {code:failFolder?1:0,stdout:''}; }
+     if(args.some(x=>x.endsWith('project_live_history.py'))) return {code:0,stdout:JSON.stringify(liveMap)};
+     if(args.some(x=>x.endsWith('project-history-delete.py'))) { deleted.push(args.slice(-3)); return {code:0,stdout:'{}'}; }
      const helper=args.find(x=>x.endsWith('-history.py'));
      if(helper){
        queries.push({helper:path.basename(helper),folder:args.at(-1),machine:opts?.on});
@@ -216,11 +218,34 @@ try {
      byId(sidebar,`${mainHistory}-${older}`).events.on_click({},cx);await flush();
      assert.ok(!calls.some(c=>c.name==='pane.focus'||c.name==='tab.new'));
      assert.ok(calls.some(c=>c.notify?.level==='error'));
+     // Live identity wins even when the title is unrelated, and protects deletion.
+     ps=ps.map(p=>p.pane==='p1'?{...p,title:'Another title',cwd:recorded}:p);
+     liveMap={a1:older};
+     historyOwner.projects.history.refreshLive(cx);await flush();sidebar=render();
+     assert.equal(byId(sidebar,`${mainHistory}-${older}`).attrs.bg,'#777777');
+     assert.ok(!byId(sidebar,`${mainHistory}-${older}-delete`));
+     calls.length=0;byId(sidebar,`${mainHistory}-${older}`).events.on_click({},cx);
+     assert.equal(calls.at(-1).args.pane,'p1');
+     liveMap={a1:null};historyOwner.projects.history.refreshLive(cx);await flush();sidebar=render();
+     assert.ok(!byId(sidebar,`${mainHistory}-${older}-delete`));
+     failFolder=false;calls.length=0;
+     byId(sidebar,`${mainHistory}-${older}`).events.on_click({},cx);await flush();
+     assert.ok(!calls.some(c=>c.name==='tab.new'));
+     liveMap={};historyOwner.projects.history.refreshLive(cx);await flush();sidebar=render();
+     byId(sidebar,`${mainHistory}-${older}-delete`).events.on_click({},cx);sidebar=render();
+     assert.match(text(sidebar),/необратимо/);
+     byId(sidebar,`${mainHistory}-${older}-cancel`).events.on_click({},cx);assert.equal(deleted.length,0);
+     sidebar=render();byId(sidebar,`${mainHistory}-${older}-delete`).events.on_click({},cx);sidebar=render();
+     liveMap={a1:older};byId(sidebar,`${mainHistory}-${older}-confirm`).events.on_click({},cx);await flush();
+     assert.equal(deleted.length,0);
+     liveMap={};historyOwner.projects.history.refreshLive(cx);await flush();sidebar=render();byId(sidebar,`${mainHistory}-${older}-delete`).events.on_click({},cx);sidebar=render();
+     byId(sidebar,`${mainHistory}-${older}-confirm`).events.on_click({},cx);await flush();
+     assert.deepEqual(plain(deleted),[['codex',repo,older]]);
      failHistory=true;
      byId(sidebar,`${mainHistory}-refresh`).events.on_click({},cx);
      byId(sidebar,`${mainHistory}-refresh`).events.on_click({},cx);
      await flush();sidebar=render();
-     assert.equal(queries.length,3);
+     assert.equal(queries.length,4);
      assert.ok(byId(sidebar,`${mainHistory}-${codex}`));
      assert.match(text(byId(sidebar,`${mainHistory}-status`)),/Не удалось загрузить/);
    } finally {

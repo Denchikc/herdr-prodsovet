@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, notify, panes, run, spaces, terminals } from "herdr";
+import { appHome, focused, notify, panes, run, spaces, terminals, window } from "herdr";
 import { fontSize, L } from "./appearance.js";
 import { hovered, px } from "./agency.js";
 import { artKind } from "./creatures.js";
@@ -18,12 +18,13 @@ const AGENTS = [
 // Codex can persist Windows extended paths, while Herdr uses ordinary drive and UNC paths.
 const folderPath = path => native(path?.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[a-z]:\\)/i, ""));
 
-function focusLive(agent, thread, rows) {
+function livePane(agent, thread, rows, identities = {}) {
   const localTabs = new Set(spaces().filter(s => !s.machine).flatMap(s => s.tabs.map(t => t.id)));
   const live = new Map(terminals().filter(t => t.state === "live" && !t.address.includes("/")).map(t => [t.address, t]));
   const pane = panes().find(p => {
     const term = live.get(p.terminal);
     if (!term || !localTabs.has(p.tab) || ![p.app, p.program?.key, term.program?.key].some(key => artKind(key) === agent.kind)) return false;
+    if (identities[p.terminal]) return identities[p.terminal].toLowerCase() === thread.id;
     const first = (p.title || term.title || "").split(" | ", 1)[0].trim()
       .replace(/^[^\p{L}\p{N}]+/u, "").replace(/^Thread(?: ID)?[: ]+/i, "").toLowerCase();
     if (UUID.test(first)) return first === thread.id;
@@ -36,9 +37,14 @@ function focusLive(agent, thread, rows) {
     const bin = typeof cmd === "string" && cmd.split(/[/\\]/).pop()?.replace(/\.(?:exe|cmd|ps1)$/i, "").toLowerCase();
     return bin === agent.command && agent.resume.includes(flag) && typeof id === "string" && id.toLowerCase() === thread.id;
   });
-  if (!pane) return false;
-  run("pane.focus", { pane: pane.pane });
-  return true;
+  return pane;
+}
+
+function unresolved(agent, thread, identities) {
+  const localTabs = new Set(spaces().filter(s => !s.machine).flatMap(s => s.tabs.map(t => t.id)));
+  return panes().some(p => localTabs.has(p.tab) && identities[p.terminal] === null
+    && samePath(folderPath(p.cwd), thread.cwd)
+    && [p.app, p.program?.key, terminals().find(t => t.address === p.terminal && t.state === "live")?.program?.key].some(key => artKind(key) === agent.kind));
 }
 
 function control(el, label, action) {
@@ -53,8 +59,29 @@ export class ProjectHistory {
   sections = new Map();
   visible = new Set();
   opening = new Set();
+  identities = null;
+  liveChecked = 0;
+  liveLoading = false;
+
+  async live() {
+    const r = await python([`${appHome()}/mods/prodsovet/project_live_history.py`], { timeout: 15000 });
+    if (r.code !== 0) throw Error();
+    const data = JSON.parse(r.stdout);
+    if (!data || typeof data !== "object" || Array.isArray(data) || Object.values(data).some(id => id !== null && (typeof id !== "string" || !UUID.test(id)))) throw Error();
+    return data;
+  }
+
+  refreshLive(cx) {
+    if (this.liveLoading) return;
+    this.liveLoading = true;
+    cx.spawn(async cx => {
+      try { this.identities = await this.live(); } catch { this.identities = null; }
+      finally { this.liveLoading = false; this.liveChecked = Date.now(); cx.notify(); }
+    });
+  }
 
   refresh(cx) {
+    if ([...this.visible].some(key => this.sections.get(key)?.open) && Date.now() - this.liveChecked >= 15000) this.refreshLive(cx);
     for (const key of this.visible) {
       const section = this.sections.get(key);
       if (section?.open && Date.now() - section.checked >= REFRESH) this.load(section, cx);
@@ -91,27 +118,54 @@ export class ProjectHistory {
 
   resume(key, section, thread, cx) {
     const { agent, rows } = section, launch = `${agent.command}:${thread.id}`;
-    if (focusLive(agent, thread, rows) || this.opening.has(launch)) return;
+    const pane = livePane(agent, thread, rows, this.identities ?? {});
+    if (pane) { run("pane.focus", { pane: pane.pane }); return; }
+    if (this.opening.has(launch)) return;
     this.opening.add(launch);
     cx.spawn(async cx => {
-      let launched = false;
+      let launched = false, checkingLive = false;
       const error = body => notify({ title: L(`Could not open the ${agent.name} conversation`, `Не удалось открыть диалог ${agent.name}`), body, level: "error" });
       try {
         // Herdr rejects an unavailable cwd before starting a helper or terminal.
         const r = await python(["-c", "pass"], { cwd: thread.cwd, timeout: 8000 });
         if (r.code !== 0) throw Error();
-        if (focusLive(agent, thread, rows)) return;
+        checkingLive = true;
+        this.identities = await this.live();
+        const pane = livePane(agent, thread, rows, this.identities);
+        if (!pane && unresolved(agent, thread, this.identities)) throw Error();
+        if (pane) { run("pane.focus", { pane: pane.pane }); return; }
+        checkingLive = false;
         const space = preferredSpace(spaces().filter(s => !s.machine && checkoutIdentity(s) === key));
         if (!space) { error(L("The project is already closed.", "Проект уже закрыт.")); return; }
         run("tab.new", { space: space.id, folder: thread.cwd, name: agent.name, argv: [agent.command, agent.resume[0], thread.id] });
         launched = true;
       } catch {
-        error(L(`Could not access the conversation folder. ${thread.cwd}`, `Не удалось открыть папку диалога. ${thread.cwd}`));
+        error(checkingLive ? L("Could not determine which conversation is already open.", "Не удалось определить, какой диалог уже открыт.")
+          : L(`Could not access the conversation folder. ${thread.cwd}`, `Не удалось открыть папку диалога. ${thread.cwd}`));
       } finally {
         // A second click can arrive before Herdr publishes the new pane.
         if (launched) cx.timer.after(2000, () => this.opening.delete(launch));
         else this.opening.delete(launch);
       }
+    });
+  }
+
+  remove(section, thread, cx) {
+    const launch = `${section.agent.command}:${thread.id}`;
+    if (this.opening.has(launch)) return;
+    this.opening.add(launch);
+    section.confirm = null;
+    cx.notify();
+    cx.spawn(async cx => {
+      try {
+        this.identities = await this.live();
+        if (livePane(section.agent, thread, section.rows, this.identities) || unresolved(section.agent, thread, this.identities)) throw Error();
+        const r = await python([`${appHome()}/mods/prodsovet/project-history-delete.py`, section.agent.command, section.root, thread.id], { timeout: 60000 });
+        if (r.code !== 0) throw Error();
+        this.load(section, cx);
+      } catch {
+        notify({ title: L("Could not delete conversation", "Не удалось удалить диалог"), body: L("Check that it is closed and try again.", "Убедитесь, что диалог закрыт, и повторите попытку."), level: "error" });
+      } finally { this.opening.delete(launch); cx.notify(); }
     });
   }
 
@@ -134,7 +188,7 @@ export class ProjectHistory {
         .child(control(hovered(h_flex().id(id).h_full().flex_1().min_w(0).px(4).gap(6).items_center(), t),
           section.open ? L(`Collapse ${agent.name} history`, `Свернуть историю ${agent.name}`) : L(`Expand ${agent.name} history`, `Развернуть историю ${agent.name}`), cx => {
             section.open = !section.open;
-            if (section.open) this.load(section, cx);
+            if (section.open) { this.load(section, cx); this.refreshLive(cx); }
             cx.notify();
           })
           .child(svg(px(section.open ? "fold-down" : "fold-right")).size(13).flex_none().text_color(t.dim))
@@ -148,9 +202,26 @@ export class ProjectHistory {
         .children(section.rows.map(thread => {
           const name = thread.title || L("Untitled conversation", "Диалог без названия");
           const hint = thread.resumable ? thread.cwd : L(`Open this conversation in ${agent.name} Desktop`, `Откройте этот диалог в ${agent.name} Desktop`);
+          const pane = livePane(agent, thread, section.rows, this.identities ?? {});
+          const focus = focused();
+          const current = pane && window()?.active !== false && (focus?.terminal === pane.terminal || focus?.agent === pane.terminal);
           const row = h_flex().id(`${id}-${thread.id}`).h(26).pl(25).pr(4).gap(6).items_center().flex_none().tooltip(`${name}\n${hint}`)
-            .child(svg(px("terminal")).size(12).flex_none().text_color(t.dim))
-            .child(div().min_w(0).truncate().text_size(fontSize("agents.secondary")).text_color(thread.resumable ? t.muted : t.dim).child(name));
+            .when(Boolean(current), el => el.bg(t.hover))
+            .child(svg(px("terminal")).size(12).flex_none().text_color(pane ? t.accent : t.dim))
+            .child(div().min_w(0).flex_1().truncate().text_size(fontSize("agents.secondary")).text_color(current ? t.foreground : thread.resumable ? t.muted : t.dim).child(name))
+            .when(Boolean(pane), el => el.child(div().flex_none().text_size(fontSize("agents.meta")).text_color(t.accent)
+              .child(current ? L("Current", "Текущий") : L("Open", "Открыт"))));
+          if (section.confirm === thread.id) return v_flex().child(row)
+            .child(div().pl(25).text_size(fontSize("agents.meta")).text_color(t.blocked)
+              .child(L(`Delete “${name}”? This cannot be undone.`, `Удалить «${name}»? Это действие необратимо.`)))
+            .child(h_flex().pl(25).gap(8)
+              .child(control(div().id(`${id}-${thread.id}-confirm`), L("Delete", "Удалить"), cx => this.remove(section, thread, cx)).child(L("Delete", "Удалить")))
+              .child(control(div().id(`${id}-${thread.id}-cancel`), L("Cancel", "Отмена"), cx => { section.confirm = null; cx.notify(); }).child(L("Cancel", "Отмена"))));
+          if (!pane && this.identities && !unresolved(agent, thread, this.identities) && !this.opening.has(`${agent.command}:${thread.id}`)) {
+            const label = L("Delete conversation", "Удалить диалог");
+            row.child(control(hovered(div().id(`${id}-${thread.id}-delete`).size(22).flex_none().flex().items_center().justify_center(), t), label,
+              cx => { section.confirm = thread.id; cx.notify(); }).tooltip(label).child(svg(px("trash")).size(12).text_color(t.dim)));
+          }
           return thread.resumable ? control(hovered(row, t), name, cx => this.resume(key, section, thread, cx)) : row;
         })));
   }

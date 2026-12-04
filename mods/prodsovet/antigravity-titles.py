@@ -2,18 +2,18 @@
 """Read titles for local agy processes from their open conversation locks."""
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
 from uuid import UUID
 
 
-def titles(pids, directory):
-    presence = directory / "presence"
+def locks_for_pids(pids, presence):
     if not pids or not presence.is_dir():
         return {}
     files = subprocess.run(
-        ["/usr/sbin/lsof", "-nP", "-a", "-p", ",".join(pids), "+d", str(presence), "-Fpn"],
+        [shutil.which("lsof") or "/usr/sbin/lsof", "-nP", "-a", "-p", ",".join(pids), "+d", str(presence), "-Fpn"],
         capture_output=True, text=True, timeout=3,
     )
     locks = {}
@@ -30,7 +30,10 @@ def titles(pids, directory):
             except ValueError:
                 continue
             locks.setdefault(pid, set()).add(conversation)
+    return locks
 
+def titles(pids, directory):
+    locks = locks_for_pids(pids, directory / "presence")
     result = {}
     db = directory / "conversation_summaries.db"
     if locks and db.is_file():
