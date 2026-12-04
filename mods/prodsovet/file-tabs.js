@@ -131,6 +131,7 @@ export default class Tabs extends View {
     }
     const enabled = listOr(shared("workspace.panels"), ["files", "changes"]).filter((id) => find(root, id));
     if (unified && find(body, "commands") && !enabled.includes("commands")) enabled.push("commands");
+    if (unified && w?.platform === "windows" && find(body, "browser") && !enabled.includes("browser")) enabled.push("browser");
     this.syncPanel(unified && space ? { ...space, id: context.key } : space, panel, body, enabled);
     const panelButton = (id, label, glyph) => {
       const on = panel && !panel.hidden && body?.active === id;
@@ -155,6 +156,7 @@ export default class Tabs extends View {
       .when(enabled.includes("github"), el => el.child(panelButton("github", "GitHub", icon("pr", "mods/workspace-chrome/branch.svg"))))
       .when(enabled.includes("issues"), el => el.child(panelButton("issues", L("Issues", "Задачи"), "mods/prodsovet/art/px/issue.svg")))
       .when(enabled.includes("commands"), el => el.child(panelButton("commands", L("Commands", "Команды"), "mods/prodsovet/art/px/terminal.svg")))
+      .when(enabled.includes("browser"), el => el.child(panelButton("browser", L("Browser", "Браузер"), "mods/prodsovet/art/px/browser.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

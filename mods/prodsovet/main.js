@@ -361,6 +361,9 @@ export default class ProdSovet extends View {
     }
   }
   render(cx) {
+    if (props()?.role === "browser-unavailable") return div().p(12).child(L(
+      "Open this layout in the Windows build of Herdr with WebView2 support.",
+      "Откройте эту раскладку в Windows-сборке Herdr с поддержкой WebView2."));
     const f = focused();
     if (f?.terminal && f?.space) {
       const agents = shared("files.agents") ?? {};
