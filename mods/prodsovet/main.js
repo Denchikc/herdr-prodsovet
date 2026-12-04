@@ -186,7 +186,7 @@ class Status {
     for (let i = 0; i < BUCKETS; i++) if ((this.activity?.[now - i] ?? 0) > 0) busy++;
     return Math.min(60, busy * (BUCKET / 60000));
   }
-  // Plan/fact bar: the fill is what's used, the tick is where an even pace would be.
+  // Plan/fact bar: the fill is what's left, the tick is where an even pace would be.
   bar(t, used, resets, key) {
     const span = WINDOW_SEC[key];
     const plan = resets && span ? Math.min(1, Math.max(0, 1 - (resets - Date.now() / 1000) / span)) : null;
@@ -194,8 +194,8 @@ class Status {
     const color = used >= 80 ? t.blocked : plan != null && fact > plan + 0.05 ? t.working : t.done;
     const W = 34;
     return div().w(W).h(5).flex_none().relative().bg(t.input + "66")
-      .child(div().absolute().top(0).left(0).h(5).w(Math.max(1, Math.round(W * fact))).bg(color))
-      .when(plan != null, (el) => el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.round(W * plan))).w(1).h(9).bg(t.foreground)));
+      .child(div().absolute().top(0).left(0).h(5).w(Math.round(W * (1 - fact))).bg(color))
+      .when(plan != null, (el) => el.child(div().absolute().top(-2).left(Math.min(W - 1, Math.round(W * (1 - plan)))).w(1).h(9).bg(t.foreground)));
   }
   refresh(cx) {
     cx.spawn(async (cx) => {
@@ -211,16 +211,17 @@ class Status {
     for (const key of ["5h", "7d"]) {
       const w = src[key];
       if (!w) continue;
-      const used = Math.round(w.used);
+      const used = w.used;
+      const left = Math.round(100 - used);
       const color = used >= 80 ? t.blocked : used >= 50 ? t.foreground : t.muted;
       if (agency()) {
         parts.push(h_flex().flex_none().gap(4).items_center()
           .child(div().text_color(t.dim).child(key === "5h" ? L("5H", "5Ч") : L("7D", "7Д")))
           .child(this.bar(t, used, w.resets, key))
-          .child(div().text_color(color).child(`${used}% ${resetIn(w.resets)}`.trim())));
+          .child(div().text_color(color).child(`${left}% ${L("left", "ост.")} ${resetIn(w.resets)}`.trim())));
         continue;
       }
-      parts.push(div().flex_none().text_color(color).child(`${key === "5h" ? L("5H", "5Ч") : L("7D", "7Д")} ${used}% ${resetIn(w.resets)}`.trim()));
+      parts.push(div().flex_none().text_color(color).child(`${key === "5h" ? L("5H", "5Ч") : L("7D", "7Д")} ${left}% ${L("left", "ост.")} ${resetIn(w.resets)}`.trim()));
     }
     if (!parts.length) return div().flex_none().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(`${label} -`);
     return h_flex().flex_none().gap(5).items_center().child(div().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(label)).children(parts);
