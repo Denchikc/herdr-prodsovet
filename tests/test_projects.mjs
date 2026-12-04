@@ -12,6 +12,7 @@ const state=new Map([['layout','PA-Advanced'],['ui.lang','ru']]);
 const storage=new Map(), calls=[], pending=[];
 let sp=[], ps=[], ts=[], ag=[], pr={role:'projects'}, width=341, order=[], machineList=[{name:null,layout:'ready'}], agentHosts=[], picker=async()=>null;
 let execFixture=null;
+let layoutFixture=null;
 let focusNow=()=>({space:'main',agent:'a1'});
 function element(type='div') {
  const node={type,_children:[],events:{},attrs:{}};
@@ -37,7 +38,7 @@ const host={
  machines:()=>machineList,focused:()=>focusNow(),
  shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),home:()=>'/home/test',appHome:()=>root,
  settings:()=>({dark:true}),window:()=>({active:true,platform:process.platform==='win32'?'windows':'macos'}),theme,
- layout:()=>({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
+ layout:()=>layoutFixture??({id:'sidebar',size:{px:width}}),setAgentOrder:x=>order=x,
  run:(name,args)=>calls.push({name,args}),notify:n=>calls.push({notify:n}),playSound:x=>calls.push({sound:x}),openOverlay:p=>calls.push({overlay:p}),closeOverlay:id=>calls.push({close:id}),
  knownAgents:async({on})=>{agentHosts.push(on);return [{key:'codex',name:'Codex',run:['codex'],installed:true}];},pickFolder:()=>picker(),keys:()=>[],
  exec:async(cmd,args,opts)=>{
@@ -53,7 +54,7 @@ const cache=new Map();
 function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context:ctx,identifier:name});cache.set(name,m);}
 synth('herdr',host);
 synth('gpui-kit',{View:class {},div:()=>element(),svg:p=>element('svg').path(p),image:p=>element('image').path(p)});
-synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>({text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}})},Input:{new:()=>element('input')}});
+synth('gpui-base',{v_flex:()=>element('v'),h_flex:()=>element('h'),Button:{new:id=>element('button').id(id)},Scrollbar:{vertical:()=>element('scrollbar')},ScrollHandle:{new:()=>({scroll_to_item(){}})},InputState:{new:({value})=>({text:value,events:{},value(){return this.text;},set_value(v){this.text=v;},on(name,fn){this.events[name]=fn;},focus(){}})},Input:{new:()=>element('input')}});
 function source(name){if(!cache.has(name))cache.set(name,new vm.SourceTextModule(fs.readFileSync(name,'utf8'),{context:ctx,identifier:name}));return cache.get(name);}
 async function load(name){const m=source(name);if(m.status==='unlinked')await m.link((s,ref)=>source(s.startsWith('.')?path.resolve(path.dirname(ref.identifier),s):s));return m;}
 const model=await load(path.join(root,'mods/prodsovet/project-model.js'));await model.evaluate();
@@ -658,6 +659,82 @@ try {
    assert.deepEqual(plain(agents.changed),{});assert.deepEqual(plain(agents.pendingPins),[]);
    const tabs=new tabsModule.namespace.default();tabs.init();assert.equal(tabs.panels.keep,'files');
    storage.set('panels','[]');tabs.init();assert.deepEqual(plain(tabs.panels),{});
+ });
+ await test('PA-Advanced Commands follows the visible terminal and copies exact code',async()=>{
+   const previousFocus = focusNow, previousLayout = state.get('layout'), previousAgents = ag;
+   const source = await load(path.join(root,'mods/prodsovet/commands.js'));
+   await source.evaluate();
+   const commands = new source.namespace.Commands();
+   layoutFixture = JSON.parse(fs.readFileSync(path.join(root,'layouts/PA-Advanced.json'),'utf8'));
+   const panel = layoutFixture.children.find(node => node.id === 'work').children.find(node => node.id === 'work-body')
+     .children.find(node => node.id === 'panel');
+   const [body] = panel.children;
+   state.set('layout','PA-Advanced');
+   const writes = [], reads = [], timers = [];
+   const eventContext = { ...cx, write_to_clipboard: text => writes.push(text), timer: { after: (_delay, fn) => timers.push(fn) } };
+   execFixture = async (_cmd,args) => {
+     if (args.includes('-c')) return { code: 0, stdout: '3\n' };
+     assert.match(args.at(-2), /\/command-cards\.py$/);
+     return new Promise(resolve => reads.push({ address: args.at(-1), finish: cards => resolve({ code: 0, stdout: JSON.stringify(cards) }) }));
+   };
+   try {
+     const tabs = new tabsModule.namespace.default();
+     tabs.init();
+     const toggle = byId(tabs.render(),'panel-commands');
+     assert.equal(toggle.type,'button');
+     toggle.events.on_click({},cx);
+     assert.deepEqual(plain(calls.at(-2)),{ name:'layout.select',args:{ stack:'panel-body',child:'commands' } });
+     assert.deepEqual(plain(calls.at(-1)),{ name:'layout.show',args:{ id:'panel' } });
+     focusNow = () => ({ terminal: 't-cards' });
+     commands.render(cx);
+     assert.equal(reads.length,0);
+     body.active = 'commands';
+     commands.render(cx);
+     await new Promise(resolve => setImmediate(resolve));
+     assert.equal(reads[0].address,'t-cards');
+     const code = '  Write-Output "Привет"  \r\n\tGet-Location\r\n';
+     reads[0].finish([{language:'powershell',code}]);
+     await flush();
+     const copy = byId(commands.render(cx),'copy-command-0');
+     assert.equal(copy.type,'button');
+     assert.equal(copy.attrs.tab_index,0);
+     assert.match(copy.attrs.accessibility_label,/Скопировать блок кода/);
+     assert.deepEqual(writes,[]);
+     copy.events.on_click({},eventContext);
+     assert.deepEqual(writes,[code]);
+     assert.match(text(commands.render(cx)),/Скопировано/);
+     timers.shift()(cx);
+     assert.doesNotMatch(text(commands.render(cx)),/Скопировано/);
+     byId(commands.render(cx),'refresh-commands').events.on_click({},eventContext);
+     await new Promise(resolve => setImmediate(resolve));
+     assert.equal(reads[1].address,'t-cards');
+     focusNow = () => ({ terminal: 't-other' });
+     copy.events.on_click({},eventContext);
+     assert.deepEqual(writes,[code]);
+     assert.ok(!byId(commands.render(cx),'copy-command-0'));
+     await new Promise(resolve => setImmediate(resolve));
+     assert.equal(reads[2].address,'t-other');
+     reads[2].finish([{language:'bash',code:'pwd'}]);
+     reads[1].finish([{language:'powershell',code:'Get-Date'}]);
+     await flush();
+     assert.match(text(commands.render(cx)),/pwd/);
+     assert.doesNotMatch(text(commands.render(cx)),/Get-Date/);
+     ag = [{address:'t-other',status:'working'}];
+     commands.render(cx);
+     assert.equal(reads.length,3);
+     ag[0].status = 'idle';
+     commands.render(cx);
+     await new Promise(resolve => setImmediate(resolve));
+     assert.equal(reads[3].address,'t-other');
+     reads[3].finish([{language:'bash',code:'ls'}]);
+     await flush();
+     assert.match(text(commands.render(cx)),/ls/);
+     focusNow = () => ({ terminal: 'remote/t-cards' });
+     assert.ok(!byId(commands.render(cx),'copy-command-0'));
+     assert.equal(reads.length,4);
+   } finally {
+     execFixture = null; layoutFixture = null; focusNow = previousFocus; ag = previousAgents; state.set('layout',previousLayout);
+   }
  });
  console.log(`${n} project tree tests passed`);
 } finally {fs.rmSync(temp,{recursive:true,force:true});}

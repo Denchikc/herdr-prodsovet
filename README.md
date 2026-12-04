@@ -12,6 +12,9 @@ beside the terminal. The interface is in English, with Russian one click away.
 
 ## Install
 
+In PA-Advanced, open **Commands** in the right panel and click the copy icon
+on a Codex code block to copy its text with the original line breaks.
+
 You need macOS, Herdr (opened at least once), Git, `python3` and `rg`
 (`brew install ripgrep`). The GitHub and Issues panels also use `gh`. Give this to your
 agent:

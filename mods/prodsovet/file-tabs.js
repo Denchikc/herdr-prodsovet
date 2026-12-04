@@ -6,7 +6,7 @@ import { agency, accentOf, activitySpinner, googleActivityColor, selected as sel
 import { conversationTitle } from "./antigravity-titles.js";
 import { checkoutContext, selectProjectTab, nextProjectTab, openSessionMenu } from "./project-context.js";
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, ScrollHandle } from "gpui-base";
+import { Button, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme, window, shared, setShared, layout, settings, terminals } from "herdr";
 
 function find(node, id) {
@@ -130,10 +130,12 @@ export default class Tabs extends View {
       setShared("prodsovet.panels", 2);
     }
     const enabled = listOr(shared("workspace.panels"), ["files", "changes"]).filter((id) => find(root, id));
+    if (unified && find(body, "commands") && !enabled.includes("commands")) enabled.push("commands");
     this.syncPanel(unified && space ? { ...space, id: context.key } : space, panel, body, enabled);
     const panelButton = (id, label, glyph) => {
       const on = panel && !panel.hidden && body?.active === id;
-      return h_flex().id(`panel-${id}`).h(metric("tabs.button")).px(8).gap(5).flex_none().items_center().rounded(radius(6))
+      const element = id === "commands" ? Button.new(`panel-${id}`).flex().tab_index(0).selected(Boolean(on)).accessibility_label(label) : h_flex().id(`panel-${id}`);
+      return element.h(metric("tabs.button")).px(8).gap(5).flex_none().items_center().rounded(radius(6))
         .text_size(fontSize("tabs.action")).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)
         .on_click(() => {
@@ -152,6 +154,7 @@ export default class Tabs extends View {
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", L("Changes", "Изменения"), icon("changes", "mods/changes/changes.svg"))))
       .when(enabled.includes("github"), el => el.child(panelButton("github", "GitHub", icon("pr", "mods/workspace-chrome/branch.svg"))))
       .when(enabled.includes("issues"), el => el.child(panelButton("issues", L("Issues", "Задачи"), "mods/prodsovet/art/px/issue.svg")))
+      .when(enabled.includes("commands"), el => el.child(panelButton("commands", L("Commands", "Команды"), "mods/prodsovet/art/px/terminal.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

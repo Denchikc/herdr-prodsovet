@@ -158,6 +158,16 @@
                           "role": "issues"
                         }
                       }
+                    },
+                    {
+                      "id": "commands",
+                      "type": "block",
+                      "content": {
+                        "mod": "prodsovet",
+                        "props": {
+                          "role": "commands"
+                        }
+                      }
                     }
                   ],
                   "active": "files"
