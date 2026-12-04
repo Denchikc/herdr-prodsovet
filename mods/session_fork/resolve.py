@@ -96,6 +96,8 @@ def claude_session(root, pid, parents=None):
             session = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if not isinstance(session, dict):
+            continue
         child = session.get("pid")
         if isinstance(child, int) and file.stem == str(child) and descends(child):
             found.append(session)
@@ -157,8 +159,8 @@ def resolve(terminal, claude_home=None):
             session = claude_session(root, fg["pid"])
         except (OSError, ValueError):
             raise ValueError("Claude Code не предоставил ID текущей сессии. Обновите Claude Code и откройте сессию заново.")
-        sid = session.get("sessionId", "")
-        if session.get("pid") != fg["pid"] or not re.fullmatch(UUID, sid):
+        sid = session.get("sessionId") if isinstance(session, dict) else None
+        if not isinstance(sid, str) or not re.fullmatch(UUID, sid) or session.get("pid") != fg["pid"]:
             raise ValueError("Не удалось подтвердить ID сессии Claude Code.")
         if session.get("cwd") and not same_folder(session["cwd"], cwd):
             raise ValueError("Папка Claude Code изменилась. Повторите после завершения текущего действия.")

@@ -13,7 +13,6 @@ and Antigravity invokes its own CLI directly.
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-import glob
 import json
 import os
 from pathlib import Path
@@ -58,20 +57,27 @@ def claude():
 
 
 def codex():
-    files = sorted(glob.glob(str(Path(os.environ.get("CODEX_HOME") or Path(HOME) / ".codex") / "sessions/*/*/*/*.jsonl")), key=os.path.getmtime, reverse=True)
+    root = Path(os.environ.get("CODEX_HOME") or Path(HOME) / ".codex")
+    files = sorted(root.glob("sessions/*/*/*/*.jsonl"), key=os.path.getmtime, reverse=True)
     for path in files[:15]:
-        last = None
+        rl = {}
         with open(path, encoding="utf-8", errors="ignore") as f:
             for line in f:
-                if '"rate_limits"' in line:
-                    last = line
-        if not last:
-            continue
-        rl = json.loads(last).get("payload", {}).get("rate_limits") or {}
+                if '"rate_limits"' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # A running session may still be writing the last line.
+                payload = event.get("payload") if isinstance(event, dict) else None
+                limits = payload.get("rate_limits") if isinstance(payload, dict) else None
+                if isinstance(limits, dict) and any(isinstance(limits.get(key), dict) and limits[key]
+                                                    for key in ("primary", "secondary")):
+                    rl = limits
         out = {}
         for key in ("primary", "secondary"):
             w = rl.get(key)
-            if not w:
+            if not isinstance(w, dict) or not w:
                 continue
             minutes = w.get("window_minutes") or 0
             name = "5h" if minutes <= 300 else "7d" if minutes >= 10000 else f"{minutes // 60}h"

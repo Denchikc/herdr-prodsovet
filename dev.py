@@ -9,6 +9,7 @@ with install.py (see README); this script never commits, tags or pushes.
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,7 @@ def step(title, command):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--fast', action='store_true', help='skip verify.py')
-    parser.add_argument('--home', help='Herdr home (default: as install.py)')
+    parser.add_argument('--home', default=os.environ.get('HERDR_APP_HOME'), help='Herdr home (default: as install.py)')
     args = parser.parse_args()
     home = ['--home', args.home] if args.home else []
     if not args.fast:
@@ -35,7 +36,8 @@ def main():
     target = Path(args.home).expanduser() if args.home else Path.home() / '.config/herdr-app'
     for mod in MODS:
         step(f'herdr-app check {mod}', ['herdr-app', 'check', str(target / 'mods' / mod)])
-    status = subprocess.run(['herdr-app', 'status'], capture_output=True, text=True)
+    status = subprocess.run(['herdr-app', 'status'], capture_output=True, text=True,
+                            env={**os.environ, 'HERDR_APP_HOME': str(target.resolve())}, check=True)
     try:
         errors = json.loads(status.stdout).get('errors', [])
     except ValueError:

@@ -23,8 +23,8 @@ class CommitMessage(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def git(self, *args):
-        return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.DEVNULL)
+    def git(self, *args, input=None):
+        return subprocess.check_output(['git', *args], cwd=self.root, stderr=subprocess.DEVNULL, input=input)
 
     def baseline(self):
         (self.root / 'app.txt').write_text('old\n')
@@ -51,6 +51,27 @@ class CommitMessage(unittest.TestCase):
         first = helper.snapshot(self.root)
         (self.root / 'app.txt').write_text('two\n')
         self.assertNotEqual(first['fingerprint'], helper.snapshot(self.root)['fingerprint'])
+
+    def test_bracket_filename_is_read_as_a_literal(self):
+        path = self.root / 'config[1].txt'
+        other = self.root / 'config1.txt'
+        path.write_text('before\n')
+        other.write_text('other before\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Initial')
+        path.write_text('after\n')
+        other.write_text('other after\n')
+        text = helper.snapshot(self.root)['text']
+        self.assertIn('+after', text)
+        self.assertEqual(text.count('+other after'), 1)
+
+    def test_staged_symlink_target_is_omitted(self):
+        # A Git symlink entry works on hosts without filesystem symlink privileges.
+        blob = self.git('hash-object', '-w', '--stdin', input=b'private-target.txt').decode().strip()
+        self.git('update-index', '--add', '--cacheinfo', f'120000,{blob},link.txt')
+        text = helper.snapshot(self.root)['text']
+        self.assertIn('[symlink contents omitted]', text)
+        self.assertNotIn('private-target.txt', text)
 
     def test_initial_commit_includes_both_index_and_worktree(self):
         (self.root / 'new.txt').write_text('first\n')

@@ -104,7 +104,10 @@ try {
        {id:'alias',folder:typed,machine:null,tabs:[{id:'alias-tab'}]}];
    state.set('files.workspace-roots',{win:existing,alias:typed});
    execFixture=(cmd,args,opts)=>{
-     if(['py','python','python3'].includes(cmd)) return {code:0,stdout:args.includes('-c')?'3':JSON.stringify({path:typed})};
+     if(['py','python','python3'].includes(cmd)) {
+       if(args.includes('-c')) {const r=spawnSync(cmd,args,{encoding:'utf8'});return {code:r.status??1,stdout:r.stdout??'',stderr:r.stderr??''};}
+       return {code:0,stdout:JSON.stringify({path:typed})};
+     }
      if(cmd==='pwd')return {code:0,stdout:typed};
      if(cmd==='git')return {code:0,stdout:args.includes('--show-toplevel')?opts.cwd:args.includes('--git-common-dir')?opts.cwd+'/.git':'main'};
      throw Error('Unexpected command: '+cmd);

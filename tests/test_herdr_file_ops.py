@@ -25,10 +25,9 @@ def can_symlink():
 SYMLINKS = can_symlink()
 
 
-def purge_recycled(path):
-    """Remove this test's own item from the Windows Recycle Bin: each entry has
+def restore_recycled(path):
+    """Restore this test's own item from the Windows Recycle Bin: each entry has
     an $I file holding the original path and an $R file holding the item."""
-    import shutil
     for folder in (Path(os.path.splitdrive(str(path))[0] + os.sep) / '$Recycle.Bin').iterdir():
         try:
             infos = [p for p in folder.iterdir() if p.name.startswith('$I')]
@@ -45,7 +44,7 @@ def purge_recycled(path):
                 original = data[24:544].decode('utf-16-le').split('\0', 1)[0]
             if os.path.normcase(original) == os.path.normcase(str(path)):
                 item = folder / ('$R' + info.name[2:])
-                shutil.rmtree(item) if item.is_dir() else item.unlink(missing_ok=True)
+                item.rename(path)
                 info.unlink()
                 return True
     return False
@@ -125,14 +124,31 @@ class FileOperations(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows Recycle Bin')
     def test_trash_uses_windows_recycle_bin(self):
-        file, folder = self.root / 'herdr-test-trash.txt', self.root / 'herdr-test-folder'
-        file.write_text('recoverable'); folder.mkdir(); (folder / 'a').write_text('x')
-        for src in (file, folder):
-            result = self.op('trash', src)
-            self.assertEqual((result['kind'], result['old']), ('trash', str(src)))
-            self.assertFalse(src.exists())
-            # It is in the Recycle Bin; take only this test item out again.
-            self.assertTrue(purge_recycled(src))
+        file, folder = self.root / 'файл 😀.txt', self.root / 'папка'
+        folder.mkdir()
+        for src, payload in ((file, file), (folder, folder / 'a')):
+            with self.subTest(item=src.name):
+                payload.write_text('recoverable')
+                try:
+                    result = self.op('trash', src)
+                except OSError as error:
+                    self.assertEqual(payload.read_text(), 'recoverable')
+                    if error.winerror is not None and error.winerror & 0xffffffff == 0x80270021:
+                        self.skipTest('Windows cannot recycle files under this account or volume')
+                    raise
+                self.assertEqual(result, {'old': str(src), 'path': None, 'kind': 'trash'})
+                self.assertFalse(src.exists())
+                self.assertTrue(restore_recycled(src))
+                self.assertEqual(payload.read_text(), 'recoverable')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows Recycle Bin')
+    def test_trash_failure_preserves_a_locked_file(self):
+        src = self.root / 'locked.txt'
+        src.write_text('recoverable')
+        with src.open():
+            with self.assertRaisesRegex(OSError, 'Корзина'):
+                self.op('trash', src)
+        self.assertEqual(src.read_text(), 'recoverable')
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows names')
     def test_windows_names_case_rename_and_roots(self):

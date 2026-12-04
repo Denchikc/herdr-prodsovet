@@ -9,7 +9,9 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 MANIFEST = json.loads((ROOT / 'manifest.json').read_text(encoding='utf-8'))
@@ -37,14 +39,15 @@ def digest(data):
 
 def safe(home, relative):
     relative = Path(relative)
-    if relative.is_absolute() or '..' in relative.parts:
+    if relative.anchor or '..' in relative.parts:
         raise ValueError('Unsafe package path')
     # Only links inside the Herdr home are refused; the home itself is resolved
     # first, so a home under a linked folder (/var -> /private/var) works.
     dest, part = home / relative, home
     for name in relative.parts:
         part = part / name
-        if part.is_symlink():
+        if part.is_symlink() or (WINDOWS and os.path.lexists(part) and
+                                 part.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ValueError(f'Symlink destination refused: {relative}')
     return dest
 
@@ -58,15 +61,19 @@ def read_keys(home):
     return data, keys
 
 
-def atomic_json(path, value):
-    temp = path.with_name(path.name + '.prodsovet-tmp')
-    with temp.open('x', encoding='utf-8', newline='\n') as f:
-        json.dump(value, f, ensure_ascii=False, indent=2)
-        f.write('\n')
+def atomic_bytes(path, data):
+    f = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(f.name)
     try:
+        with f:
+            f.write(data)
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def atomic_json(path, value):
+    atomic_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
 
 
 def payload():
@@ -137,6 +144,7 @@ def install(home, apply=False, skip_conflicts=False, with_limits=False):
             keys_written = True
         receipt = {'version': MANIFEST['version'], 'files': {n: digest(d) for n, d in files.items()}, 'added_keys': added, 'keys_existed': original is not None, 'original_sections': list(json.loads(original)) if original else []}
         with safe(home, RECEIPT).open('x', encoding='utf-8', newline='\n') as f:
+            made.append(home / RECEIPT)
             json.dump(receipt, f, indent=2)
     except Exception:
         for p in reversed(made):
@@ -173,7 +181,7 @@ def update(home, apply=False, skip_conflicts=False):
         raise ValueError('Modified files preserved: ' + ', '.join(sorted(changed)) + '. Save your edits elsewhere and restore or remove them before updating.')
     for name, data in files.items():
         p = safe(home, name)
-        if name not in owned and p.exists() and p.read_bytes() != data:
+        if name not in owned and p.exists():
             raise ValueError(f'Name collision: {name}')
     write, backup = {}, []
     for n, d in files.items():
@@ -186,6 +194,8 @@ def update(home, apply=False, skip_conflicts=False):
             # leave the old next to it.
             if digest(d) == owned[n]:
                 continue
+            if os.path.lexists(p.with_name(p.name + '.before-update')):
+                raise ValueError(f'Previous layout backup exists: {n}.before-update. Move it before updating.')
             backup.append(n)
         write[n] = d
     remove = [n for n in owned if n not in files and n not in PERSONAL]
@@ -220,34 +230,47 @@ def update(home, apply=False, skip_conflicts=False):
     if not apply:
         return
     saved = {n: safe(home, n).read_bytes() for n in [*write, *remove] if safe(home, n).exists()}
+    keys_written = False
+    backups_created = []
+    touched = []
     try:
         for name in backup:
             p = safe(home, name)
-            p.with_name(p.name + '.before-update').write_bytes(p.read_bytes())
+            dest = p.with_name(p.name + '.before-update')
+            with dest.open('xb') as f:
+                backups_created.append(dest)
+                f.write(saved[name])
         for name, data in write.items():
             p = safe(home, name)
             p.parent.mkdir(parents=True, exist_ok=True)
-            temp = p.with_name(p.name + '.prodsovet-tmp')
-            temp.write_bytes(data)
-            os.replace(temp, p)
+            atomic_bytes(p, data)
+            touched.append(name)
         for name in remove:
-            safe(home, name).unlink(missing_ok=True)
+            if name in saved:
+                safe(home, name).unlink()
+                touched.append(name)
         current, _ = read_keys(home)
         if current != original:
             raise ValueError('keys.json changed during the update; retry after closing Herdr.')
         if keys != (json.loads(original) if original else {}):
             atomic_json(home / 'keys.json', keys)
+            keys_written = True
         kept = {n: d for n, d in owned.items() if n in PERSONAL}
         receipt.update(version=MANIFEST['version'], files={**kept, **{n: digest(d) for n, d in files.items()}}, added_keys=added)
         atomic_json(receipt_path, receipt)
     except Exception:
-        for name in write:
-            if name not in saved:
+        for name in reversed(touched):
+            if name in saved:
+                atomic_bytes(safe(home, name), saved[name])
+            else:
                 safe(home, name).unlink(missing_ok=True)
-        for name, data in saved.items():
-            safe(home, name).write_bytes(data)
-        if original is not None:
-            (home / 'keys.json').write_bytes(original)
+        for dest in backups_created:
+            dest.unlink(missing_ok=True)
+        if keys_written:
+            if original is None:
+                (home / 'keys.json').unlink(missing_ok=True)
+            else:
+                atomic_bytes(home / 'keys.json', original)
         raise
     for name in remove:
         parent = safe(home, name).parent

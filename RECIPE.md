@@ -111,7 +111,7 @@ copyText/readClipboard/pasteInto, openExternal, reveal, and path helpers that
 accept `\`, drive letters and UNC roots and compare Windows paths without case).
 Local Windows actions go through mods/my-files/system.py (clipboard, open,
 Explorer; Windows API through ctypes) and file-ops.py (os.rename without
-replace, Recycle Bin through SHFileOperationW). Other machines (`on`) stay Unix.
+replace, Recycle Bin through ITransferSource::RecycleItem). Other machines (`on`) stay Unix.
 Keys come from keys.windows.json. Python runs as `py -3 -X utf8`. Claude limits
 are macOS-only (ACCESS.md says why). filesystem.js is also copied into
 session_fork, which needs python().

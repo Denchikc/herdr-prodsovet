@@ -78,7 +78,7 @@ export default class Find extends View {
         if (root !== this.root) return;
         this.files = r.stdout.split(/\r?\n/).filter(Boolean);
         this.error = r.code === 0 || this.files.length ? null : (r.stderr || L("rg could not read the folder", "rg не смог прочитать папку")).trim();
-      } catch (e) { this.error = L(`ripgrep (rg) is required: ${e}`, `Нужен ripgrep (rg): ${e}`); this.files = []; }
+      } catch (e) { if (root !== this.root) return; this.error = L(`ripgrep (rg) is required: ${e}`, `Нужен ripgrep (rg): ${e}`); this.files = []; }
       this.busy = false; cx.notify();
     });
   }
@@ -92,7 +92,7 @@ export default class Find extends View {
     cx.timer.after(220, (cx) => {
       if (seq !== this.seq) return;
       cx.spawn(async (cx) => {
-        let out = [];
+        let out = [], error = null;
         try {
           let lines;
           if (onWindows(this.on)) {
@@ -110,10 +110,9 @@ export default class Find extends View {
             const rest = line.slice(z + 1), c = rest.indexOf(":");
             out.push({ kind: "hit", path: line.slice(0, z), line: Number(rest.slice(0, c)), text: rest.slice(c + 1).trim() });
           }
-          this.error = null;
-        } catch (e) { this.error = String(e); }
+        } catch (e) { error = String(e); }
         if (seq !== this.seq) return;
-        this.hits = out; this.busy = false; cx.notify();
+        this.error = error; this.hits = out; this.busy = false; cx.notify();
       });
     });
   }

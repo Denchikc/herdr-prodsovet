@@ -10,8 +10,9 @@ import subprocess
 import sys
 import tempfile
 
-READ = ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false']
+READ = ['git', '--literal-pathspecs', '--no-optional-locks', '-c', 'core.fsmonitor=false']
 LIMIT = 32000
+SYMLINK_MODE = re.compile(rb'^(?:index [0-9a-f]+\.\.[0-9a-f]+|(?:(?:old|new) |(?:new|deleted) file )mode) 120000$', re.M)
 
 
 def git(root, *args, check=True):
@@ -58,7 +59,12 @@ def snapshot(root):
             if head.returncode != 0:
                 content += git(root, 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--', path).stdout
         digest.update(content)
-        text = '[binary contents omitted]' if b'\0' in content else content.decode('utf-8', errors='replace')
+        if xy != '??' and SYMLINK_MODE.search(content):
+            text = '[symlink contents omitted]'
+        elif b'\0' in content:
+            text = '[binary contents omitted]'
+        else:
+            text = content.decode('utf-8', errors='replace')
         take = min(8000, max(0, remaining))
         excerpt = text[:take]
         remaining -= len(excerpt)

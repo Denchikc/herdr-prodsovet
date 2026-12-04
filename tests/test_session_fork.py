@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('resolve', str(Path(__file__).resolve().parents[1] / 'mods/session_fork/resolve.py'))
 resolve = importlib.util.module_from_spec(spec)
@@ -27,6 +28,13 @@ class ClaudeSession(unittest.TestCase):
     def test_own_pid_file_is_used(self):
         self.write(100)
         self.assertEqual(resolve.claude_session(self.root, 100, parents={})['sessionId'], SID)
+
+    def test_unrelated_non_object_metadata_does_not_hide_a_descendant(self):
+        self.write(200)
+        (self.root / '300.json').write_text('null', encoding='utf-8')
+        with patch.object(resolve, 'WINDOWS', True):
+            session = resolve.claude_session(self.root, 100, parents={200: 100})
+        self.assertEqual(session['sessionId'], SID)
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows launcher processes')
     def test_launcher_child_session_is_found_by_ancestry(self):

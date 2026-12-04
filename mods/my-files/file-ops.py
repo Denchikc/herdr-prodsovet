@@ -89,31 +89,59 @@ def move_exclusive(src, dst):
 
 
 def recycle(src):
-    """The Windows Recycle Bin, through the Shell. FOF_WANTNUKEWARNING makes
-    Windows ask before deleting for good an item it cannot recycle (too big,
-    a drive without a Recycle Bin) instead of deleting it silently."""
+    """Ask the Windows Shell to recycle the item, with no permanent-delete fallback."""
     from ctypes import wintypes
+    from uuid import UUID
 
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [('hwnd', wintypes.HWND), ('wFunc', wintypes.UINT), ('pFrom', wintypes.LPCWSTR),
-                    ('pTo', wintypes.LPCWSTR), ('fFlags', ctypes.c_ushort), ('fAnyOperationsAborted', wintypes.BOOL),
-                    ('hNameMappings', ctypes.c_void_p), ('lpszProgressTitle', wintypes.LPCWSTR)]
+    pointer = ctypes.c_void_p
+    output = ctypes.POINTER(pointer)
 
-    FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI, FOF_WANTNUKEWARNING = 3, 0x4, 0x10, 0x40, 0x400, 0x4000
-    # pFrom is a list of paths ending with an empty one: two NULs at the end.
-    names = ctypes.create_unicode_buffer(src + '\0')
-    operation = SHFILEOPSTRUCTW(None, FO_DELETE, ctypes.cast(names, wintypes.LPCWSTR), None,
-                                FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING,
-                                False, None, None)
+    def guid(value):
+        return ctypes.byref((ctypes.c_uint32 * 4).from_buffer_copy(UUID(value).bytes_le))
+
+    def method(obj, slot, result, *argtypes):
+        vtable = ctypes.cast(obj, ctypes.POINTER(output))[0]
+        return ctypes.WINFUNCTYPE(result, pointer, *argtypes)(vtable[slot])
+
+    def check(result):
+        if result < 0:
+            raise OSError(None, f'Корзина: не удалось переместить ({result & 0xffffffff:#x})', src, result)
+
+    shell_item_id = guid('43826d1e-e718-42ee-bc55-a1e261c37bfe')  # IID_IShellItem
+    transfer_id = guid('00adb003-bde9-45c6-8e29-d09f9353e108')  # IID_ITransferSource
+    transfer_handler = guid('d5e346a1-f753-4932-b403-4574800e2498')  # BHID_Transfer
+    recycle_folder_id = guid('b7534046-3ecb-4c18-be4e-64cd4cb7d6ac')  # FOLDERID_RecycleBinFolder
+
+    ole32 = ctypes.WinDLL('ole32')
     shell32 = ctypes.WinDLL('shell32')
-    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
-    shell32.SHFileOperationW.restype = ctypes.c_int
-    code = shell32.SHFileOperationW(ctypes.byref(operation))
-    if operation.fAnyOperationsAborted:
-        raise ValueError('Удаление отменено')
-    if code:
-        raise ValueError(f'Корзина: код {code:#x}')
-    if os.path.lexists(src):
+    parse = shell32.SHCreateItemFromParsingName
+    parse.argtypes = [wintypes.LPCWSTR, pointer, pointer, output]
+    parse.restype = ctypes.c_long
+    known_folder = shell32.SHGetKnownFolderItem
+    known_folder.argtypes = [pointer, wintypes.DWORD, pointer, pointer, output]
+    known_folder.restype = ctypes.c_long
+    ole32.CoInitializeEx.argtypes = [pointer, wintypes.DWORD]
+    ole32.CoInitializeEx.restype = ctypes.c_long
+    ole32.CoUninitialize.restype = None
+
+    item, parent, bin_item, transfer, recycled = [pointer() for _ in range(5)]
+    check(ole32.CoInitializeEx(None, 2))  # COINIT_APARTMENTTHREADED
+    try:
+        check(parse(src, None, shell_item_id, ctypes.byref(item)))
+        get_parent = method(item, 4, ctypes.c_long, output)  # IShellItem::GetParent
+        check(get_parent(item, ctypes.byref(parent)))
+        check(known_folder(recycle_folder_id, 0, None, shell_item_id, ctypes.byref(bin_item)))
+        bind = method(parent, 3, ctypes.c_long, pointer, pointer, pointer, output)  # IShellItem::BindToHandler
+        check(bind(parent, None, transfer_handler, transfer_id, ctypes.byref(transfer)))
+        recycle_item = method(transfer, 8, ctypes.c_long, pointer, pointer, wintypes.DWORD, output)
+        check(recycle_item(transfer, item, bin_item, 0, ctypes.byref(recycled)))  # ITransferSource::RecycleItem
+        moved = bool(recycled)
+    finally:
+        for obj in (recycled, transfer, bin_item, parent, item):
+            if obj:
+                method(obj, 2, wintypes.ULONG)(obj)  # IUnknown::Release
+        ole32.CoUninitialize()
+    if not moved or os.path.lexists(src):
         raise ValueError('Не удалось переместить в корзину')
 
 

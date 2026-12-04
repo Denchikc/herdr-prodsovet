@@ -209,6 +209,30 @@ class InstallTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Not installed'):
             installer.update(self.home)
 
+    def test_update_does_not_claim_identical_unowned_file(self):
+        installer.install(self.home, apply=True)
+        path = self.home / installer.RECEIPT
+        receipt = json.loads(path.read_bytes())
+        del receipt['files']['themes/PA-Light-Day.json']
+        path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, 'Name collision'):
+            installer.update(self.home, apply=True)
+
+    def test_receipt_failure_restores_absent_keys(self):
+        self.old_install()
+        keys = self.home / 'keys.json'
+        keys.unlink()
+        atomic_json = installer.atomic_json
+        def fail_receipt(path, data):
+            if path.name == installer.RECEIPT:
+                raise OSError('disk full')
+            atomic_json(path, data)
+        with patch.object(installer, 'atomic_json', side_effect=fail_receipt):
+            with self.assertRaises(OSError):
+                installer.update(self.home, apply=True)
+        self.assertFalse(keys.exists())
+        self.assertTrue((self.home / 'layouts/ProdAdvice2.json').exists())
+
     @unittest.skipUnless(SYMLINKS, 'symlinks are not allowed for this user')
     def test_home_below_a_linked_folder_installs(self):
         real = Path(self.tmp.name).resolve() / 'real'; real.mkdir()
@@ -247,6 +271,22 @@ class LimitsTests(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()) as output:
             limits.main()
         self.assertEqual(set(json.loads(output.getvalue())), {'at'})
+
+    def test_codex_uses_last_quota_event_while_log_is_being_written(self):
+        limits = self.load_limits()
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder) / 'Codex [work]'
+            log = home / 'sessions/2026/12/04/session.jsonl'
+            log.parent.mkdir(parents=True)
+            log.write_text(
+                '{"payload":{"rate_limits":{"primary":{"used_percent":12,"window_minutes":300}}}}\n'
+                '{"payload":{"rate_limits":{"primary":{"used_percent":26,"window_minutes":300}}}}\n'
+                '{"payload":{"rate_limits":null}}\n'
+                '{"payload":{"rate_limits":',
+                encoding='utf-8',
+            )
+            with patch.dict(limits.os.environ, {'CODEX_HOME': str(home)}):
+                self.assertEqual(limits.codex()['5h']['used'], 26)
 
     def test_antigravity_usage_parsing_windows_rollover_and_fallbacks(self):
         limits = self.load_limits()

@@ -9,6 +9,7 @@ import time
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
+HWND_MESSAGE = -3
 # Opening these would run them rather than show them.
 RUNNABLE = {'.exe', '.com', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.ps1', '.psm1',
             '.msi', '.msp', '.msc', '.scr', '.cpl', '.hta', '.pif', '.lnk', '.url', '.reg', '.appref-ms',
@@ -21,6 +22,12 @@ def api():
     from ctypes import wintypes
     user32 = ctypes.WinDLL('user32', use_last_error=True)
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                      wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.OpenClipboard.restype = wintypes.BOOL
     user32.CloseClipboard.restype = wintypes.BOOL
@@ -45,16 +52,30 @@ def api():
 class Clipboard:
     """Another program may hold the clipboard for a moment: retry briefly."""
 
+    def __init__(self, write=False):
+        self.write = write
+        self.window = None
+
     def __enter__(self):
         self.ctypes, self.user32, self.kernel32 = api()
+        if self.write:
+            # EmptyClipboard needs a window to own the data set afterward.
+            self.window = self.user32.CreateWindowExW(0, 'STATIC', None, 0, 0, 0, 0, 0,
+                                                       HWND_MESSAGE, None, None, None)
+            if not self.window:
+                raise ValueError('Не удалось создать окно для буфера обмена')
         for _ in range(50):
-            if self.user32.OpenClipboard(None):
+            if self.user32.OpenClipboard(self.window):
                 return self
             time.sleep(0.02)
+        if self.window:
+            self.user32.DestroyWindow(self.window)
         raise ValueError('Буфер обмена занят другой программой')
 
     def __exit__(self, *_):
         self.user32.CloseClipboard()
+        if self.window:
+            self.user32.DestroyWindow(self.window)
 
 
 def clipboard_get():
@@ -77,7 +98,7 @@ def clipboard_set(text):
     if not isinstance(text, str):
         raise ValueError('Нужен текст')
     data = text.encode('utf-16-le') + b'\0\0'
-    with Clipboard() as c:
+    with Clipboard(write=True) as c:
         handle = c.kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
         if not handle:
             raise ValueError('Не хватило памяти для буфера обмена')
@@ -87,9 +108,8 @@ def clipboard_set(text):
             raise ValueError('Не удалось записать буфер обмена')
         c.ctypes.memmove(pointer, data, len(data))
         c.kernel32.GlobalUnlock(handle)
-        c.user32.EmptyClipboard()
         # On success the clipboard owns the memory; free it only on failure.
-        if not c.user32.SetClipboardData(CF_UNICODETEXT, handle):
+        if not c.user32.EmptyClipboard() or not c.user32.SetClipboardData(CF_UNICODETEXT, handle):
             c.kernel32.GlobalFree(handle)
             raise ValueError('Не удалось записать буфер обмена')
 
