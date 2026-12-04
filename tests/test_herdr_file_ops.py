@@ -35,7 +35,10 @@ def purge_recycled(path):
         except OSError:
             continue  # other users' bins
         for info in infos:
-            data = info.read_bytes()
+            try:
+                data = info.read_bytes()
+            except (PermissionError, FileNotFoundError):
+                continue
             if struct.unpack_from('<q', data)[0] == 2:
                 original = data[28:28 + 2 * struct.unpack_from('<i', data, 24)[0]].decode('utf-16-le').rstrip('\0')
             else:
