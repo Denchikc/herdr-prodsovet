@@ -135,7 +135,7 @@ export default class Tabs extends View {
     this.syncPanel(unified && space ? { ...space, id: context.key } : space, panel, body, enabled);
     const panelButton = (id, label, glyph) => {
       const on = panel && !panel.hidden && body?.active === id;
-      const element = id === "commands" ? Button.new(`panel-${id}`).flex().tab_index(0).selected(Boolean(on)).accessibility_label(label) : h_flex().id(`panel-${id}`);
+      const element = id === "commands" || id === "browser" ? Button.new(`panel-${id}`).flex().tab_index(0).selected(Boolean(on)).accessibility_label(label) : h_flex().id(`panel-${id}`);
       return element.h(metric("tabs.button")).px(8).gap(5).flex_none().items_center().rounded(radius(6))
         .text_size(fontSize("tabs.action")).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover)).on_mouse_down("left", stop)

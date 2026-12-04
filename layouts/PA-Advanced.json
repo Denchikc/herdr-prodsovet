@@ -173,10 +173,9 @@
                       "id": "browser",
                       "type": "block",
                       "content": {
-                        "browser": "about:blank",
                         "mod": "prodsovet",
                         "props": {
-                          "role": "browser-unavailable"
+                          "role": "browser"
                         }
                       }
                     }

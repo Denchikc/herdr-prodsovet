@@ -17,6 +17,7 @@ import { Spaces } from "./spaces.js";
 import { Picker } from "./picker.js";
 import { Changes } from "./changes.js";
 import { Commands } from "./commands.js";
+import { Browser } from "./browser.js";
 import { GitHub } from "./github.js";
 import { mini, word, artFrame, artPath, ART_FRAMES, ART_KINDS } from "./creatures.js";
 import { agency, accentOf, railFrames, glitchy, icon, settled, watchBackground } from "./agency.js";
@@ -332,7 +333,7 @@ class Zoo {
   }
 }
 
-const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, commands: Commands, pane: PaneHead, status: Status };
+const ROLES = { tabs: Tabs, "new-menu": NewMenu, "tab-menu": TabMenu, "sub-menu": SubAgentMenu, toast: Toast, zoo: Zoo, brand: Brand, agents: Agents, projects: Agents, "open-project": OpenProject, spaces: Spaces, picker: Picker, changes: Changes, github: GitHub, issues: Issues, commands: Commands, browser: Browser, pane: PaneHead, status: Status };
 
 export default class ProdSovet extends View {
   init(p, cx) {
@@ -361,9 +362,6 @@ export default class ProdSovet extends View {
     }
   }
   render(cx) {
-    if (props()?.role === "browser-unavailable") return div().p(12).child(L(
-      "Open this layout in the Windows build of Herdr with WebView2 support.",
-      "Откройте эту раскладку в Windows-сборке Herdr с поддержкой WebView2."));
     const f = focused();
     if (f?.terminal && f?.space) {
       const agents = shared("files.agents") ?? {};

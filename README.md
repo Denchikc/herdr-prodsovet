@@ -12,8 +12,9 @@ beside the terminal. The interface is in English, with Russian one click away.
 
 ## Install
 
-With the [Windows WebView2 build of Herdr](https://github.com/Denchikc/herdr-app),
-**Browser** opens a web page in the right panel beside the terminal.
+On Windows, **Browser** docks a Google Chrome window with a separate profile
+in the right panel. It runs as a mod of the stock Herdr app and supports its
+normal update path.
 
 In PA-Advanced, open **Commands** in the right panel and click the copy icon
 on a Codex code block to copy its text with the original line breaks.
