@@ -61,12 +61,13 @@ export class Browser {
     return dockBounds(layout(), this.viewport, this.size, settings().zoom ?? 1);
   }
 
-  async send(cmd, bounds, url, timeout = 6000) {
+  async send(cmd, bounds, url, timeout = 12000) {
     const result = await python([appHome() + "/mods/prodsovet/browser-dock.py", JSON.stringify({
       cmd, browserId: this.browserId, bounds: bounds ?? undefined, url, visible: Boolean(bounds), hostBounds: this.hostBounds, viewport: this.viewport,
     })], { timeout });
     const response = JSON.parse(result.stdout || "{}");
-    if (!response.ok || result.code !== 0) throw new Error(response.error || result.stderr?.trim() || L("Chrome helper failed", "Ошибка помощника Chrome"));
+    const startupFailed = cmd === "sync" && response.startupFailed === true;
+    if ((!response.ok && !startupFailed) || result.code !== 0) throw new Error(response.error || result.stderr?.trim() || L("Chrome helper failed", "Ошибка помощника Chrome"));
     return response;
   }
 

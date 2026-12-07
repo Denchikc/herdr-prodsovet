@@ -10,6 +10,7 @@ const size = { width: 294, height: 688 };
 const calls = [];
 let checking = false;
 let openTrigger;
+let nextResponse;
 const imports = {
   "gpui-kit": { div: null },
   "gpui-base": { Button: null, Input: null, InputState: { new: () => ({ on() {} }) }, h_flex: null, v_flex: null },
@@ -19,7 +20,9 @@ const imports = {
   "./filesystem.js": { python: async ([, request]) => {
     const body = JSON.parse(request);
     calls.push(body);
-    return { code: 0, stdout: JSON.stringify({ ok: true, state: body.cmd === "close" ? "closed" : "ready" }) };
+    const response = nextResponse ?? { ok: true, state: body.cmd === "close" ? "closed" : "ready" };
+    nextResponse = undefined;
+    return { code: 0, stdout: JSON.stringify(response) };
   } },
 };
 const context = vm.createContext({ window: { viewport_size: () => viewport, bounds: () => ({ x: 0, y: 0, ...viewport }) } });
@@ -100,6 +103,34 @@ test("an automation trigger opens Chrome once its panel becomes visible", async 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls[before].cmd, "open");
   assert.equal(calls[before].url, "about:blank");
+  await live.close();
+  openTrigger = undefined;
+});
+
+test("a failed startup permits a new open while a transient sync error stays retryable", async () => {
+  const cx = { timer: { every() {} }, notify() {}, spawn: callback => callback(cx) };
+  const live = new Browser();
+  live.init({}, cx);
+  live.state = "starting";
+  live.size = size;
+  stack.active = "browser";
+  nextResponse = { ok: false, state: "error", error: "Temporary pipe timeout" };
+  live.sync(cx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.state, "starting");
+
+  nextResponse = { ok: false, state: "error", startupFailed: true, error: "Chrome launch failed" };
+  live.renewed = 0;
+  live.sync(cx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(live.state, "error");
+
+  openTrigger = Date.now();
+  const before = calls.length;
+  live.sync(cx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls[before].cmd, "open");
+  assert.equal(live.state, "ready");
   await live.close();
   openTrigger = undefined;
 });

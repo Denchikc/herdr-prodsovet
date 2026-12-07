@@ -455,8 +455,11 @@ class Dock:
                     Thread(target=self.cdp.bind_page, args=(self.start_url,), daemon=True).start()
                 else:
                     self.cdp.automation_error = "Chrome automation could not identify a single docked window."
-            elif monotonic() - self.changed > 12 or self.process.poll() is not None:
-                self.error = "Chrome did not create its app window."
+            elif (exit_code := self.process.poll()) is not None:
+                self.error = f"Chrome exited before opening its app window (exit code {exit_code})."
+                self.stop_browser()
+            elif monotonic() - self.changed > 45:
+                self.error = "Chrome did not create its app window within 45 seconds."
                 self.stop_browser()
         active = foreground()
         in_group = active == self.host or active == self.hwnd or get_ancestor(active, 3) == self.host
@@ -533,7 +536,7 @@ class Dock:
 
     def status(self):
         if self.error:
-            return result("error", self.error)
+            return {**result("error", self.error), "startupFailed": True}
         reply = result("ready" if self.hwnd else "starting" if self.process else "closed")
         reply["automationReady"] = bool(self.cdp and self.cdp.session)
         if self.cdp and self.cdp.automation_error:

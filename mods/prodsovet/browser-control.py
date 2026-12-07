@@ -149,7 +149,7 @@ def open_panel(browser_id):
                            text=True, encoding="utf-8", errors="replace", timeout=6)
     if reply.returncode:
         raise ValueError(reply.stderr.strip() or reply.stdout.strip() or "Herdr could not show the Browser panel.")
-    deadline = monotonic() + 30
+    deadline = monotonic() + 65
     while True:
         try:
             active = session_id(browser_id)

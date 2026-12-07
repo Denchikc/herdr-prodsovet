@@ -508,6 +508,20 @@ try {
    assert.deepEqual(plain(calls),[{name:'space.select',args:{id:'main'}},{name:'tab.select',args:{id:'shell'}}]);
    sp[0].active=true;sp.pop();
  });
+ await test('project chooser uses a movable Herdr window and keeps its controls independent of dragging',async()=>{
+   calls.length=0;contextModule.namespace.openProjectDialog();
+   const spec=calls.at(-1).overlay;
+   assert.equal(spec.kind,'window');assert.equal(spec.key,'open-project');
+   pr={role:'open-project',overlay:'chooser'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
+   dialog.path=repo;dialog.choice='codex';const ui=dialog.render();
+   let stopped=0;const eventCx={...cx,stop_propagation(){stopped++;}};
+   byId(ui,'open-project-body').events.on_mouse_down({},eventCx);
+   byId(ui,'project-esc').events.on_mouse_down({},eventCx);
+   assert.equal(stopped,2);assert.equal(dialog.path,repo);assert.equal(dialog.choice,'codex');
+   calls.length=0;ui.events.on_key_down({key:'escape'},eventCx);
+   assert.deepEqual(plain(calls),[{close:'chooser'}]);assert.equal(stopped,3);
+   pr={role:'projects'};
+ });
  await test('opening an already open project switches to it without creating a Space or terminal',async()=>{
    pr={role:'open-project'};const dialog=new openerModule.namespace.default();dialog.init({},cx);await flush();
    dialog.path=repo;calls.length=0;dialog.submit(cx);await flush();
