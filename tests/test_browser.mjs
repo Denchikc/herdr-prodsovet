@@ -9,11 +9,12 @@ const viewport = { width: 1200, height: 800 };
 const size = { width: 294, height: 688 };
 const calls = [];
 let checking = false;
+let openTrigger;
 const imports = {
   "gpui-kit": { div: null },
   "gpui-base": { Button: null, Input: null, InputState: { new: () => ({ on() {} }) }, h_flex: null, v_flex: null },
   herdr: { checking: () => checking, appHome: () => "C:/Herdr", layout: () => layout, props: () => ({}),
-    settings: () => ({ zoom: 1 }), theme: null, window: () => ({ platform: "windows", visible: true }) },
+    settings: () => ({ zoom: 1 }), shared: () => openTrigger, theme: null, window: () => ({ platform: "windows", visible: true }) },
   "./appearance.js": { L: en => en },
   "./filesystem.js": { python: async ([, request]) => {
     const body = JSON.parse(request);
@@ -82,4 +83,23 @@ test("the same Chrome session is hidden on Files and restored on Browser", async
   assert.deepEqual(calls[1].bounds, { x: 898, y: 84, ...size });
   await live.close();
   assert.equal(calls[2].cmd, "close");
+});
+
+test("an automation trigger opens Chrome once its panel becomes visible", async () => {
+  const cx = { timer: { every() {} }, notify() {}, spawn: callback => callback(cx) };
+  const live = new Browser();
+  live.init({}, cx);
+  live.size = size;
+  stack.active = "files";
+  openTrigger = Date.now();
+  const before = calls.length;
+  live.sync(cx);
+  assert.equal(calls.length, before);
+  stack.active = "browser";
+  live.sync(cx);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls[before].cmd, "open");
+  assert.equal(calls[before].url, "about:blank");
+  await live.close();
+  openTrigger = undefined;
 });

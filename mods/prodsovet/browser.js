@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { Button, Input, InputState, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, layout, props, settings, theme, window as herdrWindow } from "herdr";
+import { appHome, checking, layout, props, settings, shared, theme, window as herdrWindow } from "herdr";
 import { L } from "./appearance.js";
 import { python } from "./filesystem.js";
 
@@ -93,7 +93,7 @@ export class Browser {
         if (this.state === "closed") this.newId();
       } catch (error) {
         if (this.disposed) return;
-        this.state = "error";
+        this.state = cmd === "open" ? "error" : previousState;
         this.error = error.message;
       } finally {
         this.pending = false;
@@ -114,6 +114,11 @@ export class Browser {
   sync(cx) {
     if (this.pending || this.disposed) return;
     const bounds = this.geometry();
+    const trigger = shared("browser.open");
+    if (bounds && typeof trigger === "number" && trigger !== this.openTrigger && Date.now() - trigger < 10000) {
+      this.openTrigger = trigger;
+      if (this.state === "closed" || this.state === "error") this.initial ??= "about:blank";
+    }
     if (this.initial && bounds) {
       const url = this.initial;
       this.initial = null;

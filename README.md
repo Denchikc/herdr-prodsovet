@@ -16,6 +16,11 @@ On Windows, **Browser** docks a Google Chrome window with a separate profile
 in the right panel. It runs as a mod of the stock Herdr app and supports its
 normal update path.
 
+Agents can use the installed `mods/prodsovet/browser-control.py` to operate
+this page. Use `open URL` to open the panel, then `inspect` to read the page
+and get control references. Use those references with `click` and `fill`,
+or scroll by a pixel offset with `scroll`. Inspect again after navigation.
+
 In PA-Advanced, open **Commands** in the right panel and click the copy icon
 on a Codex code block to copy its text with the original line breaks.
 

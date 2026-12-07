@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 
@@ -26,6 +27,39 @@ class BrowserDockTests(unittest.TestCase):
             dock.validate_bounds({"x": 0, "y": 0, "width": float("nan"), "height": 10})
         with self.assertRaises(ValueError):
             dock.pipe_address(r"other\pipe")
+
+    def test_automation_is_allowlisted_and_omits_ax_values(self):
+        self.assertEqual(dock.automation_params("Page.navigate", {"url": "https://example.com/"}),
+                         {"url": "https://example.com/"})
+        for method, params in (
+            ("Runtime.evaluate", {"expression": "document.cookie"}),
+            ("Page.navigate", {"url": "file:///C:/Windows"}),
+            ("Page.navigate", {"url": "https://example.com/", "frameId": "other"}),
+            ("Input.dispatchKeyEvent", {"commands": ["copy"]}),
+        ):
+            with self.subTest(method=method), self.assertRaises(ValueError):
+                dock.automation_params(method, params)
+        self.assertEqual(dock.project_ax({"nodes": [{
+            "nodeId": "1", "role": {"value": "textbox"}, "name": {"value": "Search"}, "value": {"value": "secret"},
+        }]}), {"nodes": [{"nodeId": "1", "role": {"value": "textbox"}, "name": {"value": "Search"}}]})
+        self.assertEqual(dock.automation_params("Input.dispatchKeyEvent", {"commands": ["selectAll"]}),
+                         {"commands": ["selectAll"]})
+
+    def test_automation_activity_renews_lease_but_status_does_not(self):
+        panel = dock.Dock.__new__(dock.Dock)
+        panel.hwnd = 1
+        panel.error = None
+        panel.lease = 0
+        panel.visible = True
+        panel.visibility_lease = dock.monotonic() - dock.VISIBLE_LEASE_SECONDS - 1
+        panel.owns = lambda hwnd: hwnd == 1
+        panel.cdp = SimpleNamespace(session="page", automation_error=None, automate=lambda *_: {})
+
+        self.assertTrue(panel.request({"cmd": "status"})["automationReady"])
+        self.assertEqual(panel.lease, 0)
+        self.assertTrue(panel.request({"cmd": "cdp", "method": "Page.getLayoutMetrics"})["ok"])
+        self.assertGreater(panel.lease, 0)
+        self.assertFalse(panel.panel_visible())
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-only IPC and process lifetime")
     def test_closed_session_and_kill_on_close(self):

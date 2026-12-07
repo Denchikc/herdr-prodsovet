@@ -19,14 +19,29 @@ from urllib.parse import urlsplit
 
 PROFILE_NAME = "herdr-browser-profile"
 BROWSER = "Google Chrome"
-LEASE_SECONDS = 8
+LEASE_SECONDS = 35
+VISIBLE_LEASE_SECONDS = 15
 NO_WINDOW = 0x08000000
 SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 SWP_NOOWNERZORDER = 0x0200
 SWP_ASYNCWINDOWPOS = 0x4000
 WM_CLOSE = 0x0010
-COMMANDS = ("open", "navigate", "sync", "focus", "close")
+COMMANDS = ("open", "navigate", "sync", "focus", "close", "status", "cdp")
+MAX_CDP_OUTPUT = 8 << 20
+CDP_PARAMS = {
+    "Page.navigate": {"url"},
+    "Page.getLayoutMetrics": set(),
+    "Accessibility.getFullAXTree": {"depth"},
+    "Accessibility.getPartialAXTree": {"backendNodeId", "fetchRelatives"},
+    "DOM.scrollIntoViewIfNeeded": {"backendNodeId"},
+    "DOM.getContentQuads": {"backendNodeId"},
+    "DOM.getNodeForLocation": {"x", "y"},
+    "DOM.focus": {"backendNodeId"},
+    "Input.dispatchMouseEvent": {"type", "x", "y", "button", "buttons", "clickCount", "deltaX", "deltaY"},
+    "Input.dispatchKeyEvent": {"type", "key", "code", "modifiers", "windowsVirtualKeyCode", "text", "unmodifiedText", "commands"},
+    "Input.insertText": {"text"},
+}
 
 
 def bind(dll, name, result, *arguments):
@@ -241,6 +256,141 @@ def result(state, error=None):
     return reply
 
 
+def automation_params(method, params):
+    if not isinstance(method, str) or method not in CDP_PARAMS or not isinstance(params, dict):
+        raise ValueError("Unsupported Chrome automation request.")
+    if params.keys() - CDP_PARAMS[method]:
+        raise ValueError("Unsupported Chrome automation parameters.")
+    if method == "Page.navigate":
+        normalize_url(params.get("url"))
+    if "commands" in params and params["commands"] != ["selectAll"]:
+        raise ValueError("Unsupported Chrome editing command.")
+    return params
+
+
+def project_ax(payload):
+    return {"nodes": [
+        {key: node[key] for key in ("role", "name", "ignored", "backendDOMNodeId", "parentId", "nodeId", "childIds")
+         if key in node}
+        for node in payload["nodes"]
+    ]}
+
+
+class ChromePipe:
+    def __init__(self, args):
+        import msvcrt
+
+        browser_read, self.write = os.pipe()
+        self.read, browser_write = os.pipe()
+        try:
+            handles = [msvcrt.get_osfhandle(fd) for fd in (browser_read, browser_write)]
+            for handle in handles:
+                os.set_handle_inheritable(handle, True)
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
+            flags = ["--remote-debugging-pipe", f"--remote-debugging-io-pipes={handles[0]},{handles[1]}"]
+            self.process = subprocess.Popen(
+                [*args, *flags], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                startupinfo=startup, creationflags=NO_WINDOW, close_fds=True,
+            )
+        except BaseException:
+            self.close()
+            raise
+        finally:
+            os.close(browser_read)
+            os.close(browser_write)
+        self.replies = Queue()
+        self.outgoing = Queue()
+        self.sequence = 0
+        self.session = None
+        self.automation_error = None
+        Thread(target=self.read_replies, daemon=True).start()
+        Thread(target=self.write_requests, daemon=True).start()
+
+    def close(self):
+        if hasattr(self, "outgoing"):
+            self.outgoing.put(None)
+        for fd in (self.write, self.read):
+            os.close(fd)
+
+    def read_replies(self):
+        buffer = bytearray()
+        try:
+            while chunk := os.read(self.read, 65536):
+                buffer.extend(chunk)
+                while (end := buffer.find(0)) >= 0:
+                    if end > MAX_CDP_OUTPUT:
+                        raise ValueError("Chrome automation response is too large.")
+                    reply = json.loads(buffer[:end])
+                    del buffer[:end + 1]
+                    if "id" in reply:
+                        self.replies.put(reply)
+                if len(buffer) > MAX_CDP_OUTPUT:
+                    raise ValueError("Chrome automation response is too large.")
+        except (OSError, ValueError) as exc:
+            self.replies.put(exc)
+        finally:
+            self.replies.put(OSError("Chrome automation pipe has closed."))
+
+    def write_requests(self):
+        try:
+            while message := self.outgoing.get():
+                pending = memoryview(message)
+                while pending:
+                    pending = pending[os.write(self.write, pending):]
+        except OSError as exc:
+            self.replies.put(exc)
+
+    def call(self, method, params=None, session=None, timeout=3.5):
+        self.sequence += 1
+        message = {"id": self.sequence, "method": method, "params": params or {}}
+        if session:
+            message["sessionId"] = session
+        self.outgoing.put(json.dumps(message).encode() + b"\0")
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            try:
+                reply = self.replies.get(timeout=max(0, deadline - monotonic()))
+            except Empty:
+                break
+            if isinstance(reply, Exception):
+                self.replies.put(reply)
+                raise reply
+            if reply.get("id") == self.sequence:
+                if "error" in reply:
+                    raise OSError(reply["error"].get("message", "Chrome automation request failed."))
+                return reply.get("result", {})
+        raise TimeoutError("Chrome automation did not respond.")
+
+    def bind_page(self, url="about:blank"):
+        deadline = monotonic() + 10
+        while self.process.poll() is None and monotonic() < deadline:
+            try:
+                pages = [target for target in self.call("Target.getTargets", timeout=1)["targetInfos"]
+                         if target["type"] == "page"]
+                if len(pages) > 1:
+                    raise OSError("Chrome automation could not identify a single docked page.")
+                if pages:
+                    target = self.call("Target.attachToTarget", {"targetId": pages[0]["targetId"], "flatten": True})
+                    session = target["sessionId"]
+                    if url != "about:blank":
+                        self.call("Page.navigate", {"url": url}, session)
+                    self.session = session
+                    return
+            except TimeoutError:
+                pass
+            except (OSError, ValueError) as exc:
+                self.automation_error = str(exc)
+                return
+            sleep(0.15)
+        self.automation_error = "Chrome automation did not start."
+
+    def automate(self, method, params):
+        if not self.session:
+            raise OSError(self.automation_error or "Chrome automation is still connecting.")
+        payload = self.call(method, automation_params(method, params), self.session)
+        return project_ax(payload) if method.startswith("Accessibility.") else payload
+
+
 class Dock:
     def __init__(self, host):
         self.host = host
@@ -256,27 +406,27 @@ class Dock:
         self.error = None
         self.changed = monotonic()
         self.lease = self.changed
-        self.replaced = None
+        self.visibility_lease = self.changed
+        self.cdp = None
+        self.start_url = None
         self.job = launch_job()
 
     def launch(self, url):
         args = [str(self.chrome), f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
-                "--disable-background-mode", "--window-position=-32000,-32000", f"--app={url}"]
-        process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   creationflags=NO_WINDOW, close_fds=True)
+                "--disable-background-mode", "--window-position=-32000,-32000", "--app=about:blank"]
+        self.cdp = ChromePipe(args)
+        process = self.cdp.process
         if not assign_job(self.job, int(process._handle)) and process.poll() is None:
             error = c.get_last_error()
             process.terminate()
             process.wait(timeout=2)
+            self.cdp.close()
+            self.cdp = None
             raise c.WinError(error)
         self.error = None
         self.changed = monotonic()
-        self.replaced = self.hwnd
-        if self.replaced:
-            show_window(self.replaced, 0)
-        self.hwnd = None
-        if self.process is None or self.process.poll() is not None:
-            self.process = process
+        self.process = process
+        self.start_url = url
 
     def owns(self, hwnd):
         return bool(hwnd and self.process and self.process.poll() is None and pid_of(hwnd) == self.process.pid)
@@ -287,7 +437,7 @@ class Dock:
             return False
         if not self.hwnd and self.process:
             def browser_window(hwnd):
-                if not self.owns(hwnd) or hwnd == self.replaced or not title_length(hwnd):
+                if not self.owns(hwnd) or not title_length(hwnd):
                     return False
                 name = c.create_unicode_buffer(64)
                 return class_name(hwnd, name, len(name)) and name.value == "Chrome_WidgetWin_1"
@@ -301,33 +451,31 @@ class Dock:
                     raise c.WinError(c.get_last_error())
                 style = get_style(self.hwnd, -20)
                 set_style(self.hwnd, -20, (style | 0x80) & ~0x40000)  # Tool window, no taskbar button.
-                if self.owns(self.replaced):
-                    post_message(self.replaced, WM_CLOSE, 0, 0)
-                self.replaced = None
-            elif monotonic() - self.changed > 12 or self.process.poll() is not None:
-                if self.owns(self.replaced):
-                    self.hwnd, self.replaced = self.replaced, None
-                    self.error = "Chrome did not open the requested page."
+                if len(matches) == 1:
+                    Thread(target=self.cdp.bind_page, args=(self.start_url,), daemon=True).start()
                 else:
-                    self.error = "Chrome did not create its app window."
-                    self.stop_browser()
+                    self.cdp.automation_error = "Chrome automation could not identify a single docked window."
+            elif monotonic() - self.changed > 12 or self.process.poll() is not None:
+                self.error = "Chrome did not create its app window."
+                self.stop_browser()
         active = foreground()
         in_group = active == self.host or active == self.hwnd or get_ancestor(active, 3) == self.host
         if self.hwnd:
-            if self.visible and in_group and is_visible(self.host) and not is_iconic(self.host) and self.bounds:
+            if self.panel_visible() and in_group and is_visible(self.host) and not is_iconic(self.host) and self.bounds:
                 if position(self.hwnd, self.host, self.bounds):
                     return True
             if is_visible(self.hwnd):
                 show_window(self.hwnd, 0)
         return True
 
+    def panel_visible(self):
+        return self.visible and monotonic() - self.visibility_lease <= VISIBLE_LEASE_SECONDS
+
     def stop_browser(self):
-        posted = False
-        for hwnd in (self.hwnd, self.replaced):
-            if self.owns(hwnd):
-                show_window(hwnd, 0)
-                post_message(hwnd, WM_CLOSE, 0, 0)
-                posted = True
+        posted = self.owns(self.hwnd)
+        if posted:
+            show_window(self.hwnd, 0)
+            post_message(self.hwnd, WM_CLOSE, 0, 0)
         if self.process and self.process.poll() is None:
             try:
                 self.process.wait(timeout=2 if posted else 0)
@@ -336,28 +484,57 @@ class Dock:
                 self.process.wait(timeout=2)
         self.process = None
         self.hwnd = None
-        self.replaced = None
+        if self.cdp:
+            self.cdp.close()
+            self.cdp = None
 
     def request(self, request):
-        self.lease = monotonic()
         cmd = request["cmd"]
+        if cmd == "status":
+            return self.status()
+        if cmd == "cdp":
+            if not self.owns(self.hwnd):
+                raise OSError("Open Chrome in Herdr before requesting automation.")
+            method = request.get("method")
+            params = automation_params(method, request.get("params", {}))
+            try:
+                payload = self.cdp.automate(method, params)
+            finally:
+                self.lease = monotonic()
+            return {**result("ready"), "result": payload}
+        self.lease = monotonic()
         if "bounds" in request:
             self.bounds = validate_bounds(request["bounds"])
         if type(request.get("visible")) is bool:
             self.visible = request["visible"]
+            self.visibility_lease = self.lease
         if cmd in ("open", "navigate"):
-            url = normalize_url(request.get("url"))
-            if self.process and self.hwnd is None:
+            url = request.get("url")
+            if cmd != "open" or url != "about:blank":
+                url = normalize_url(url)
+            if self.owns(self.hwnd):
+                payload = self.cdp.automate("Page.navigate", {"url": url})
+                if payload.get("errorText"):
+                    raise OSError(payload["errorText"])
+            elif self.process:
                 raise ValueError("Chrome is still opening. Please try again shortly.")
-            self.launch(url)
-        elif cmd == "focus" and self.hwnd and self.visible and self.bounds and foreground() == self.host:
+            else:
+                self.launch(url)
+        elif cmd == "focus" and self.hwnd and self.panel_visible() and self.bounds and foreground() == self.host:
             if position(self.hwnd, self.host, self.bounds):
                 set_foreground(self.hwnd)
         elif cmd == "close":
             return result("closed")
+        return self.status()
+
+    def status(self):
         if self.error:
             return result("error", self.error)
-        return result("ready" if self.hwnd else "starting" if self.process else "closed")
+        reply = result("ready" if self.hwnd else "starting" if self.process else "closed")
+        reply["automationReady"] = bool(self.cdp and self.cdp.session)
+        if self.cdp and self.cdp.automation_error:
+            reply["automationError"] = self.cdp.automation_error
+        return reply
 
 
 def pipe_address(browser_id):
@@ -388,6 +565,7 @@ def receive(listener, pending, browser_id):
 def daemon(browser_id, host):
     pending = Queue()
     dock = None
+    marker = None
     error = None
     mutex = create_mutex(None, False, r"Local\HerdrChromeDockProfile-v1")
     acquired = bool(mutex and wait_handle(mutex, 1500) in (0, 0x80))
@@ -399,6 +577,12 @@ def daemon(browser_id, host):
         except (OSError, ValueError) as exc:
             error = exc
         with Listener(pipe_address(browser_id), family="AF_PIPE") as listener:
+            if dock:
+                dock.profile.mkdir(parents=True, exist_ok=True)
+                marker = dock.profile / "herdr-session.json"
+                temp = marker.with_suffix(".tmp")
+                temp.write_text(json.dumps({"browserId": browser_id}), encoding="utf-8")
+                temp.replace(marker)
             Thread(target=receive, args=(listener, pending, browser_id), daemon=True).start()
             while True:
                 if dock and (pid_of(host) != dock.host_pid or monotonic() - dock.lease > LEASE_SECONDS):
@@ -424,11 +608,15 @@ def daemon(browser_id, host):
                     break
     finally:
         try:
-            if dock:
-                try:
-                    dock.stop_browser()
-                finally:
-                    close_handle(dock.job)
+            try:
+                if marker:
+                    marker.unlink(missing_ok=True)
+            finally:
+                if dock:
+                    try:
+                        dock.stop_browser()
+                    finally:
+                        close_handle(dock.job)
         finally:
             if mutex:
                 if acquired:
@@ -447,7 +635,8 @@ def run_request(request):
     except FileNotFoundError:
         if cmd != "open":
             return result("closed")
-        normalize_url(request.get("url"))
+        if request.get("url") != "about:blank":
+            normalize_url(request.get("url"))
         find_chrome()
         host = find_host(request)
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve", browser_id, str(host)],
@@ -464,9 +653,9 @@ def run_request(request):
                 sleep(0.035)
     with conn:
         conn.send_bytes(json.dumps(request).encode())
-        if not conn.poll(2):
+        if not conn.poll(5):
             raise TimeoutError("Chrome docking helper did not respond.")
-        return json.loads(conn.recv_bytes(32768))
+        return json.loads(conn.recv_bytes(MAX_CDP_OUTPUT))
 
 
 def main():

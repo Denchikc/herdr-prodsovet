@@ -355,6 +355,11 @@ export default class ProdSovet extends View {
         else if (name === "next-tab") nextProjectTab(1);
         else if (name === "prev-tab") nextProjectTab(-1);
         else if (name === "smart-paste") await smartPaste();
+        else if (name === "browser-open" && window()?.platform === "windows" && find(layout(), "browser")?.content?.props?.role === "browser") {
+          setShared("browser.open", Date.now());
+          run("layout.select", { stack: "panel-body", child: "browser" });
+          run("layout.show", { id: "panel" });
+        }
         else if (name === "new-menu" && advanced()) openSessionMenu();
         else if (name === "new-menu") openOverlay({ mod: "prodsovet", kind: "popup", width: 250, height: 512, props: { role: "new-menu" } });
         cx.notify();
