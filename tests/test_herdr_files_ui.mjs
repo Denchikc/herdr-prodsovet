@@ -38,7 +38,11 @@ const host={
   },
   readTextFile:async p=>{reads.push(p);return fs.existsSync(p)?fs.readFileSync(p,'utf8'):null},
   writeTextFile:async(p,text,expected)=>{assert.equal(fs.existsSync(p)?fs.readFileSync(p,'utf8'):null,expected);fs.writeFileSync(p,text)},
-  exec:async(command,args)=>{if(args?.[2]==='app-icon'){calls.push({appIcon:args[3],out:args[5]});return {code:appIconCode,stdout:'',stderr:''};}const r=spawnSync(command,args,{encoding:'utf8'});return {code:r.status,stdout:r.stdout??'',stderr:r.stderr??''}},
+  exec:async(command,args)=>{
+    if(args?.[2]==='app-icon'){calls.push({appIcon:args[3],out:args[5]});return {code:appIconCode,stdout:'',stderr:''};}
+    if(args.some(arg=>arg.endsWith('/blend-preview.py'))) args=[...args.slice(0,-1),root];
+    const r=spawnSync(command,args,{encoding:'utf8'});return {code:r.status,stdout:r.stdout??'',stderr:r.stderr??''};
+  },
 };
 const ctx=vm.createContext({console,Date,JSON,Object,String,Number,Set,Map,Error,Boolean,Math,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
 const cache=new Map();
@@ -143,5 +147,18 @@ try {
   });
   await test('hot reload retains unsaved recovery state',async()=>{editor.syncDocument();editor.code.set_value('close recovery');await editor.close();assert.equal(JSON.parse(storage.get('draft')).text,'close recovery');});
   await test('closing a tab removes its document registration',async()=>{const index=allPanes.findIndex(p=>p.tab===editor.tab);allPanes.splice(index,1);await editor.close();assert.ok(!shared.get('files.documents')[editor.tab]);});
+  await test('a local Blender tab loads a preview without reading the model as text',async()=>{
+    const model=path.join(root,'План.blend'), parentImage=path.join(root,'План.png');
+    fs.writeFileSync(model,Buffer.from([0,255]));
+    fs.writeFileSync(parentImage,Buffer.from('89504e470d0a1a0a','hex'));
+    storage.clear(); props={file:model,space:'test'};
+    const before=reads.length, cx=newCx(), tab=new ft.namespace.default();
+    tab.init({},cx); await cx.tasks[0]; tab.render(cx);
+    assert.equal(reads.length,before);
+    assert.equal(tab.code,null);
+    assert.equal(tab.blend.source,'План.png');
+    assert.ok(fs.existsSync(path.join(root,tab.blend.asset)));
+    await tab.close();
+  });
   console.log(`${n} dialog/editor integration tests passed`);
 } finally {fs.rmSync(root,{recursive:true,force:true});}
