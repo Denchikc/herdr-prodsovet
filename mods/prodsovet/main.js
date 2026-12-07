@@ -203,13 +203,21 @@ class Status {
   refresh(cx) {
     cx.spawn(async (cx) => {
       try {
-        const r = await python([`${appHome()}/mods/prodsovet/limits.py`], { timeout: 40000 });
-        if (r.code === 0) { this.limits = JSON.parse(r.stdout); cx.notify(); }
+        const r = await python([`${appHome()}/mods/prodsovet/limits.py`], { timeout: 110000 });
+        if (r.code === 0) {
+          const next = JSON.parse(r.stdout);
+          if (next.antigravity?.error && this.limits?.antigravity?.["7d"]) {
+            next.antigravity = { ...this.limits.antigravity, stale: true };
+          }
+          this.limits = next;
+          cx.notify();
+        }
       } catch (_e) { /* keep the last numbers */ }
     });
   }
   limit(t, label, src, tip = null) {
     const parts = [];
+    if (src?.stale) label += L(" (stale)", " (уст.)");
     if (!src || src.error) return div().flex_none().text_color(t.dim).when(Boolean(tip), el => el.tooltip(tip)).child(`${label} -`);
     for (const key of ["5h", "7d"]) {
       const w = src[key];

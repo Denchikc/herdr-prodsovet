@@ -103,7 +103,8 @@ def agy_command():
     if sys.platform == "darwin":
         dirs.extend([Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
     elif sys.platform == "win32" and os.environ.get("LOCALAPPDATA"):
-        dirs.append(Path(os.environ["LOCALAPPDATA"]) / "Programs" / "antigravity-cli")
+        dirs.extend([Path(os.environ["LOCALAPPDATA"]) / "agy" / "bin",
+                     Path(os.environ["LOCALAPPDATA"]) / "Programs" / "antigravity-cli"])
     for directory in dirs:
         for name in names:
             candidate = directory / name
@@ -181,7 +182,7 @@ def antigravity():
             errors="replace",
             cwd=folder,
             env=env,
-            timeout=25,
+            timeout=90,
             **kwargs,
         )
     if res.returncode != 0:
