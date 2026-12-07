@@ -61,6 +61,20 @@ class BrowserDockTests(unittest.TestCase):
         self.assertGreater(panel.lease, 0)
         self.assertFalse(panel.panel_visible())
 
+    def test_only_same_host_can_replace_an_idle_session(self):
+        panel = dock.Dock.__new__(dock.Dock)
+        panel.host = 10
+        panel.hwnd = 20
+        panel.error = None
+        panel.cdp = None
+        panel.lease = dock.monotonic()
+
+        self.assertFalse(panel.request({"cmd": "retire", "hostHwnd": 10})["ok"])
+        panel.lease -= dock.STALE_SESSION_SECONDS + 1
+        self.assertEqual(panel.request({"cmd": "status"})["state"], "ready")
+        self.assertFalse(panel.request({"cmd": "retire", "hostHwnd": 11})["ok"])
+        self.assertEqual(panel.request({"cmd": "retire", "hostHwnd": 10})["state"], "closed")
+
     @unittest.skipUnless(sys.platform == "win32", "Windows-only IPC and process lifetime")
     def test_closed_session_and_kill_on_close(self):
         from subprocess import DEVNULL, Popen

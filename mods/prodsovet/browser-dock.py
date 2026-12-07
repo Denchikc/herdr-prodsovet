@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 PROFILE_NAME = "herdr-browser-profile"
 BROWSER = "Google Chrome"
-LEASE_SECONDS = 35
+STALE_SESSION_SECONDS = 35
 VISIBLE_LEASE_SECONDS = 15
 NO_WINDOW = 0x08000000
 SWP_NOACTIVATE = 0x0010
@@ -27,7 +27,7 @@ SWP_SHOWWINDOW = 0x0040
 SWP_NOOWNERZORDER = 0x0200
 SWP_ASYNCWINDOWPOS = 0x4000
 WM_CLOSE = 0x0010
-COMMANDS = ("open", "navigate", "sync", "focus", "close", "status", "cdp")
+COMMANDS = ("open", "navigate", "sync", "focus", "close", "status", "cdp", "retire")
 MAX_CDP_OUTPUT = 8 << 20
 CDP_PARAMS = {
     "Page.navigate": {"url"},
@@ -492,6 +492,10 @@ class Dock:
         cmd = request["cmd"]
         if cmd == "status":
             return self.status()
+        if cmd == "retire":
+            if request.get("hostHwnd") != self.host or monotonic() - self.lease <= STALE_SESSION_SECONDS:
+                return result("error", "Chrome is already docked in an active Herdr panel.")
+            return result("closed")
         if cmd == "cdp":
             if not self.owns(self.hwnd):
                 raise OSError("Open Chrome in Herdr before requesting automation.")
@@ -568,7 +572,7 @@ def daemon(browser_id, host):
     marker = None
     error = None
     mutex = create_mutex(None, False, r"Local\HerdrChromeDockProfile-v1")
-    acquired = bool(mutex and wait_handle(mutex, 1500) in (0, 0x80))
+    acquired = bool(mutex and wait_handle(mutex, 3000) in (0, 0x80))
     try:
         try:
             if not acquired:
@@ -585,7 +589,7 @@ def daemon(browser_id, host):
                 temp.replace(marker)
             Thread(target=receive, args=(listener, pending, browser_id), daemon=True).start()
             while True:
-                if dock and (pid_of(host) != dock.host_pid or monotonic() - dock.lease > LEASE_SECONDS):
+                if dock and pid_of(host) != dock.host_pid:
                     break
                 try:
                     connection, request = pending.get(timeout=0.08 if dock else 4)
@@ -602,7 +606,7 @@ def daemon(browser_id, host):
                             connection.send_bytes(json.dumps(response).encode())
                         except OSError:
                             pass
-                    if request["cmd"] == "close" or not dock:
+                    if (request["cmd"] in ("close", "retire") and response["state"] == "closed") or not dock:
                         break
                 if dock and not dock.poll():
                     break
@@ -624,6 +628,31 @@ def daemon(browser_id, host):
                 close_handle(mutex)
 
 
+def exchange(conn, request):
+    with conn:
+        conn.send_bytes(json.dumps(request).encode())
+        if not conn.poll(5):
+            raise TimeoutError("Chrome docking helper did not respond.")
+        return json.loads(conn.recv_bytes(MAX_CDP_OUTPUT))
+
+
+def retire_stale_session(browser_id, host):
+    try:
+        marker = Path(os.environ["LOCALAPPDATA"]) / PROFILE_NAME / "herdr-session.json"
+        previous = json.loads(marker.read_text(encoding="utf-8")).get("browserId")
+        if previous == browser_id:
+            return
+        conn = Client(pipe_address(previous), family="AF_PIPE")
+    except (AttributeError, OSError, ValueError):
+        return
+    try:
+        reply = exchange(conn, {"cmd": "retire", "browserId": previous, "hostHwnd": host})
+    except (BrokenPipeError, EOFError):
+        return
+    if not reply["ok"]:
+        raise OSError(reply["error"])
+
+
 def run_request(request):
     cmd = request.get("cmd")
     if cmd not in COMMANDS:
@@ -639,10 +668,11 @@ def run_request(request):
             normalize_url(request.get("url"))
         find_chrome()
         host = find_host(request)
+        retire_stale_session(browser_id, host)
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--serve", browser_id, str(host)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True)
-        deadline = monotonic() + 3
+        deadline = monotonic() + 4
         while True:
             try:
                 conn = Client(address, family="AF_PIPE")
@@ -651,11 +681,7 @@ def run_request(request):
                 if monotonic() >= deadline:
                     raise TimeoutError("Chrome docking helper did not start.")
                 sleep(0.035)
-    with conn:
-        conn.send_bytes(json.dumps(request).encode())
-        if not conn.poll(5):
-            raise TimeoutError("Chrome docking helper did not respond.")
-        return json.loads(conn.recv_bytes(MAX_CDP_OUTPUT))
+    return exchange(conn, request)
 
 
 def main():
