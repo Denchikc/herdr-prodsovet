@@ -11,6 +11,7 @@ import { mono } from "./project-ui.js";
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const REFRESH = 60000;
+const PAGE = 30;
 const AGENTS = [
   { command: "codex", kind: "codex", name: "Codex", resume: ["resume"] },
   { command: "agy", kind: "antigravity", name: "Antigravity", resume: ["--conversation", "--resume", "-r"] },
@@ -18,10 +19,14 @@ const AGENTS = [
 // Codex can persist Windows extended paths, while Herdr uses ordinary drive and UNC paths.
 const folderPath = path => native(path?.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[a-z]:\\)/i, ""));
 
-function livePane(agent, thread, rows, identities = {}) {
-  const localTabs = new Set(spaces().filter(s => !s.machine).flatMap(s => s.tabs.map(t => t.id)));
-  const live = new Map(terminals().filter(t => t.state === "live" && !t.address.includes("/")).map(t => [t.address, t]));
-  const pane = panes().find(p => {
+function liveSnapshot() {
+  return { localTabs: new Set(spaces().filter(s => !s.machine).flatMap(s => s.tabs.map(t => t.id))),
+    live: new Map(terminals().filter(t => t.state === "live" && !t.address.includes("/")).map(t => [t.address, t])), panes: panes() };
+}
+
+function livePane(agent, thread, rows, identities = {}, snapshot = liveSnapshot()) {
+  const { localTabs, live } = snapshot;
+  const pane = snapshot.panes.find(p => {
     const term = live.get(p.terminal);
     if (!term || !localTabs.has(p.tab) || ![p.app, p.program?.key, term.program?.key].some(key => artKind(key) === agent.kind)) return false;
     if (identities[p.terminal]) return identities[p.terminal].toLowerCase() === thread.id;
@@ -40,11 +45,10 @@ function livePane(agent, thread, rows, identities = {}) {
   return pane;
 }
 
-function unresolved(agent, thread, identities) {
-  const localTabs = new Set(spaces().filter(s => !s.machine).flatMap(s => s.tabs.map(t => t.id)));
-  return panes().some(p => localTabs.has(p.tab) && identities[p.terminal] === null
+function unresolved(agent, thread, identities, snapshot = liveSnapshot()) {
+  return snapshot.panes.some(p => snapshot.localTabs.has(p.tab) && identities[p.terminal] === null
     && samePath(folderPath(p.cwd), thread.cwd)
-    && [p.app, p.program?.key, terminals().find(t => t.address === p.terminal && t.state === "live")?.program?.key].some(key => artKind(key) === agent.kind));
+    && [p.app, p.program?.key, snapshot.live.get(p.terminal)?.program?.key].some(key => artKind(key) === agent.kind));
 }
 
 function control(el, label, action) {
@@ -178,6 +182,10 @@ export class ProjectHistory {
     this.visible.add(id);
     if (!this.sections.has(id)) this.sections.set(id, { root, agent, open: false, rows: [], checked: 0 });
     const section = this.sections.get(id);
+    const snapshot = section.open ? liveSnapshot() : null;
+    const focus = section.open ? focused() : null, active = section.open && window()?.active !== false;
+    const page = Math.min(section.page ?? 0, Math.max(0, Math.ceil(section.rows.length / PAGE) - 1));
+    const start = page * PAGE;
     const label = L(`${agent.name} history`, `История ${agent.name}`);
     const refresh = L(`Refresh ${agent.name} history`, `Обновить историю ${agent.name}`);
     const status = section.loading ? L("Loading conversations…", "Загружаю диалоги…")
@@ -199,12 +207,11 @@ export class ProjectHistory {
       .when(section.open, el => el
         .when(Boolean(status), body => body.child(div().id(`${id}-status`).pl(25).py(3).text_size(fontSize("agents.meta"))
           .text_color(section.error ? t.blocked : t.dim).child(status)))
-        .children(section.rows.map(thread => {
+        .children(section.rows.slice(start, start + PAGE).map(thread => {
           const name = thread.title || L("Untitled conversation", "Диалог без названия");
           const hint = thread.resumable ? thread.cwd : L(`Open this conversation in ${agent.name} Desktop`, `Откройте этот диалог в ${agent.name} Desktop`);
-          const pane = livePane(agent, thread, section.rows, this.identities ?? {});
-          const focus = focused();
-          const current = pane && window()?.active !== false && (focus?.terminal === pane.terminal || focus?.agent === pane.terminal);
+          const pane = livePane(agent, thread, section.rows, this.identities ?? {}, snapshot);
+          const current = pane && active && (focus?.terminal === pane.terminal || focus?.agent === pane.terminal);
           const row = h_flex().id(`${id}-${thread.id}`).h(26).pl(25).pr(4).gap(6).items_center().flex_none().tooltip(`${name}\n${hint}`)
             .when(Boolean(current), el => el.bg(t.hover))
             .child(svg(px("terminal")).size(12).flex_none().text_color(pane ? t.accent : t.dim))
@@ -217,12 +224,17 @@ export class ProjectHistory {
             .child(h_flex().pl(25).gap(8)
               .child(control(div().id(`${id}-${thread.id}-confirm`), L("Delete", "Удалить"), cx => this.remove(section, thread, cx)).child(L("Delete", "Удалить")))
               .child(control(div().id(`${id}-${thread.id}-cancel`), L("Cancel", "Отмена"), cx => { section.confirm = null; cx.notify(); }).child(L("Cancel", "Отмена"))));
-          if (!pane && this.identities && !unresolved(agent, thread, this.identities) && !this.opening.has(`${agent.command}:${thread.id}`)) {
+          if (!pane && this.identities && !unresolved(agent, thread, this.identities, snapshot) && !this.opening.has(`${agent.command}:${thread.id}`)) {
             const label = L("Delete conversation", "Удалить диалог");
             row.child(control(hovered(div().id(`${id}-${thread.id}-delete`).size(22).flex_none().flex().items_center().justify_center(), t), label,
               cx => { section.confirm = thread.id; cx.notify(); }).tooltip(label).child(svg(px("trash")).size(12).text_color(t.dim)));
           }
           return thread.resumable ? control(hovered(row, t), name, cx => this.resume(key, section, thread, cx)) : row;
-        })));
+        }))
+        .when(page > 0 || section.rows.length > start + PAGE, body => body.child(h_flex().pl(25).gap(10)
+          .when(page > 0, el => el.child(control(hovered(div().id(`${id}-previous`).py(4).text_size(fontSize("agents.meta")).text_color(t.muted), t),
+            L("Newer conversations", "Новые диалоги"), cx => { section.page = page - 1; cx.notify(); }).child(L("← Newer", "← Новые"))))
+          .when(section.rows.length > start + PAGE, el => el.child(control(hovered(div().id(`${id}-next`).py(4).text_size(fontSize("agents.meta")).text_color(t.muted), t),
+            L("Older conversations", "Старые диалоги"), cx => { section.page = page + 1; cx.notify(); }).child(L("Older →", "Старые →")))))));
   }
 }

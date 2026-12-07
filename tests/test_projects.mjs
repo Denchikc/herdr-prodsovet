@@ -49,6 +49,8 @@ const host={
    return {code:1,stdout:'',stderr:'unavailable'};
  }
 };
+const hostReads={};
+for(const name of ['spaces','panes','terminals','focused','window']) { const original=host[name]; host[name]=(...args)=>{hostReads[name]=(hostReads[name]??0)+1;return original(...args);}; }
 const ctx=vm.createContext({console,Date,JSON,Object,String,Number,Set,Map,Error,Boolean,Math,localStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}});
 const cache=new Map();
 function synth(name,exports){const m=new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context:ctx,identifier:name});cache.set(name,m);}
@@ -251,6 +253,25 @@ try {
    } finally {
      execFixture=null;[sp,ps,ts,ag]=saved;state.clear();for(const [k,v] of savedState)state.set(k,v);calls.length=0;tree=owner.render(cx);
    }
+ });
+ await test('large conversation histories render bounded pages without losing access to older rows',async()=>{
+   const module=await load(path.join(root,'mods/prodsovet/project-history.js'));
+   const history=new module.namespace.ProjectHistory();
+   const key=pathKey(null,repo), id=`codex-history-${key}`, agent={command:'codex',kind:'codex',name:'Codex',resume:['resume']};
+   const rows=Array.from({length:95},(_,i)=>({id:`00000000-0000-0000-0000-${String(i).padStart(12,'0')}`,title:`Conversation ${i}`,cwd:repo,resumable:true}));
+   history.sections.set(id,{root:repo,agent,open:true,rows,checked:Date.now()});history.identities={};
+   const render=()=>history.section({key,root:repo},agent,theme());
+   for(const k of Object.keys(hostReads)) delete hostReads[k];
+   let ui=render();
+   assert.equal(hostReads.spaces,1);assert.equal(hostReads.panes,1);assert.equal(hostReads.terminals,1);
+   assert.equal(hostReads.focused,1);assert.equal(hostReads.window,1);
+   assert.ok(byId(ui,`${id}-${rows[0].id}`));assert.ok(!byId(ui,`${id}-${rows[30].id}`));
+   byId(ui,`${id}-next`).events.on_click({},cx);ui=render();
+   assert.ok(!byId(ui,`${id}-${rows[0].id}`));assert.ok(byId(ui,`${id}-${rows[30].id}`));
+   byId(ui,`${id}-next`).events.on_click({},cx);ui=render();
+   byId(ui,`${id}-next`).events.on_click({},cx);ui=render();
+   assert.ok(byId(ui,`${id}-${rows[94].id}`));assert.ok(!byId(ui,`${id}-next`));
+   byId(ui,`${id}-previous`).events.on_click({},cx);ui=render();assert.ok(byId(ui,`${id}-${rows[60].id}`));
  });
  await test('adopted sub-agent appears exactly once beneath its parent and navigation includes it',()=>{
    assert.equal(nodes(tree).filter(n=>n.attrs.id==='sub-a3').length,1);assert.equal(nodes(tree).filter(n=>n.attrs.id==='ag-a3').length,0);
