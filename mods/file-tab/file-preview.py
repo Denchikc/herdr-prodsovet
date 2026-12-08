@@ -1,4 +1,4 @@
-"""Prepare a read-only Blender preview within the Herdr asset directory."""
+"""Prepare a read-only image or Blender preview within the Herdr asset directory."""
 from contextlib import ExitStack
 import gzip
 from hashlib import sha256
@@ -12,6 +12,14 @@ import zlib
 
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+IMAGE_SIGNATURES = {
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".gif": (b"GIF87a", b"GIF89a"),
+    ".webp": (b"RIFF",),
+    ".bmp": (b"BM",),
+}
 
 
 def png_chunk(kind, data):
@@ -86,23 +94,39 @@ def read_thumbnail(stream):
     return None
 
 
-def preview(model, app_home):
-    if not model.is_absolute() or model.suffix.lower() != ".blend" or not model.is_file():
+def image_bytes(path, suffix):
+    if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
         return None
-    suffix, source, content = ".png", "embedded", None
-    for extension, signature in ((".png", b"\x89PNG\r\n\x1a\n"), (".jpg", b"\xff\xd8\xff"), (".jpeg", b"\xff\xd8\xff")):
-        sibling = model.with_suffix(extension)
-        if sibling.is_file() and sibling.stat().st_size <= MAX_IMAGE_BYTES:
-            with sibling.open("rb") as picture:
-                data = picture.read(MAX_IMAGE_BYTES + 1)
-            if len(data) <= MAX_IMAGE_BYTES and data.startswith(signature):
-                suffix, source, content = extension, sibling.name, data
+    with path.open("rb") as picture:
+        data = picture.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES or not data.startswith(IMAGE_SIGNATURES[suffix]):
+        return None
+    if suffix == ".webp" and data[8:12] != b"WEBP":
+        return None
+    return data
+
+
+def preview(path, app_home):
+    if not path.is_absolute() or not path.is_file():
+        return None
+    suffix = path.suffix.lower()
+    source = path.name
+    if suffix in IMAGE_SIGNATURES:
+        content = image_bytes(path, suffix)
+    elif suffix == ".blend":
+        for suffix in (".png", ".jpg", ".jpeg"):
+            sibling = path.with_suffix(suffix)
+            content = image_bytes(sibling, suffix)
+            if content:
+                source = sibling.name
                 break
-    if content is None:
-        content = embedded_thumbnail(model)
+        else:
+            suffix, source, content = ".png", "embedded", embedded_thumbnail(path)
+    else:
+        return None
     if not content:
         return None
-    asset = Path("data/blend-preview") / (sha256(content).hexdigest() + suffix)
+    asset = Path("data/file-preview") / (sha256(content).hexdigest() + suffix)
     target = app_home / asset
     target.parent.mkdir(parents=True, exist_ok=True)
     if not target.is_file():

@@ -40,7 +40,7 @@ const host={
   writeTextFile:async(p,text,expected)=>{assert.equal(fs.existsSync(p)?fs.readFileSync(p,'utf8'):null,expected);fs.writeFileSync(p,text)},
   exec:async(command,args)=>{
     if(args?.[2]==='app-icon'){calls.push({appIcon:args[3],out:args[5]});return {code:appIconCode,stdout:'',stderr:''};}
-    if(args.some(arg=>arg.endsWith('/blend-preview.py'))) args=[...args.slice(0,-1),root];
+    if(args.some(arg=>arg.endsWith('/file-preview.py'))) args=[...args.slice(0,-1),root];
     const r=spawnSync(command,args,{encoding:'utf8'});return {code:r.status,stdout:r.stdout??'',stderr:r.stderr??''};
   },
 };
@@ -147,18 +147,22 @@ try {
   });
   await test('hot reload retains unsaved recovery state',async()=>{editor.syncDocument();editor.code.set_value('close recovery');await editor.close();assert.equal(JSON.parse(storage.get('draft')).text,'close recovery');});
   await test('closing a tab removes its document registration',async()=>{const index=allPanes.findIndex(p=>p.tab===editor.tab);allPanes.splice(index,1);await editor.close();assert.ok(!shared.get('files.documents')[editor.tab]);});
-  await test('a local Blender tab loads a preview without reading the model as text',async()=>{
+  await test('local Blender and JPEG tabs load previews without reading binary files as text',async()=>{
     const model=path.join(root,'План.blend'), parentImage=path.join(root,'План.png');
     fs.writeFileSync(model,Buffer.from([0,255]));
     fs.writeFileSync(parentImage,Buffer.from('89504e470d0a1a0a','hex'));
-    storage.clear(); props={file:model,space:'test'};
-    const before=reads.length, cx=newCx(), tab=new ft.namespace.default();
-    tab.init({},cx); await cx.tasks[0]; tab.render(cx);
-    assert.equal(reads.length,before);
-    assert.equal(tab.code,null);
-    assert.equal(tab.blend.source,'План.png');
-    assert.ok(fs.existsSync(path.join(root,tab.blend.asset)));
-    await tab.close();
+    const jpeg=path.join(root,'План.JPG');
+    fs.writeFileSync(jpeg,Buffer.from('ffd8ffe0','hex'));
+    for(const [file,source] of [[model,'План.png'],[jpeg,'План.JPG']]){
+      storage.clear(); props={file,space:'test'};
+      const before=reads.length, cx=newCx(), tab=new ft.namespace.default();
+      tab.init({},cx); await cx.tasks[0]; tab.render(cx);
+      assert.equal(reads.length,before);
+      assert.equal(tab.code,null);
+      assert.equal(tab.filePreview.source,source);
+      assert.ok(fs.existsSync(path.join(root,tab.filePreview.asset)));
+      await tab.close();
+    }
   });
   console.log(`${n} dialog/editor integration tests passed`);
 } finally {fs.rmSync(root,{recursive:true,force:true});}

@@ -13,6 +13,7 @@ import { MdPreview } from "./md-preview.js";
 
 const LANG = { ts: "js", tsx: "js", mjs: "js", cjs: "js", jsx: "js", js: "js", json: "json", jsonc: "json", md: "markdown", markdown: "markdown", py: "python", sh: "bash", zsh: "bash", yml: "yaml", yaml: "yaml", toml: "yaml", html: "html", css: "css", rs: "rust", go: "go", vue: "html", svelte: "html" };
 const base = (p) => isWindowsPath(p) ? basename(p) : p.split("/").pop();
+const PREVIEW_EXT = new Set(["blend", "png", "jpg", "jpeg", "gif", "webp", "bmp"]);
 
 // The editor paints its selection with Base's "accent" at ~39% opacity, and Herdr maps
 // accent to the theme's hover color, so on dark themes the selection is invisible.
@@ -74,7 +75,7 @@ export default class FileTab extends View {
     this.register();
     if (!this.tab) this.retryTab(cx);
     if (!this.file) { this.error = L("No file path", "Нет пути к файлу"); return; }
-    if (this.ext === "blend") this.loadBlend(cx);
+    if (PREVIEW_EXT.has(this.ext)) this.loadPreview(cx);
     else this.load(cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -178,37 +179,39 @@ export default class FileTab extends View {
     });
   }
 
-  loadBlend(cx) {
-    const state = this.blend = { file: this.file, loading: !this.on && !this.removed };
+  loadPreview(cx) {
+    const state = this.filePreview = { file: this.file, loading: !this.on && !this.removed };
     if (!state.loading) return;
     cx.spawn(async cx => {
       try {
         const root = appHome();
-        const result = await python([`${root}/mods/file-tab/blend-preview.py`, state.file, root], { timeout: 15000 });
+        const result = await python([`${root}/mods/file-tab/file-preview.py`, state.file, root], { timeout: 15000 });
         const preview = JSON.parse(result.stdout);
         if (result.code !== 0 || preview?.error) throw Error();
         if (preview?.asset) Object.assign(state, preview);
       } catch { state.failed = true; }
       finally {
         state.loading = false;
-        if (this.blend === state && !this.closed) cx.notify();
+        if (this.filePreview === state && !this.closed) cx.notify();
       }
     });
   }
 
-  blendPreview(t, cx) {
-    if (this.blend?.file !== this.file && !this.removed) this.loadBlend(cx);
-    const state = this.blend;
+  renderPreview(t, cx) {
+    if (this.filePreview?.file !== this.file && !this.removed) this.loadPreview(cx);
+    const state = this.filePreview;
     if (state?.asset) {
       const caption = state.source === "embedded" ? L("Saved Blender thumbnail", "Миниатюра из файла Blender") : state.source;
       return v_flex().flex_1().min_h(0).px(14).pb(10).gap(6)
         .child(image(state.asset).flex_1().min_h(0).w_full())
         .child(div().flex_none().text_color(t.dim).child(caption));
     }
-    const message = this.on ? L("Blender previews are available for local files.", "Предпросмотр Blender доступен для локальных файлов.")
-      : state?.loading ? L("Loading Blender preview…", "Загружаю предпросмотр Blender…")
-      : state?.failed ? L("Could not read the Blender preview.", "Не удалось прочитать предпросмотр Blender.")
-      : L("No saved thumbnail. Place a PNG or JPEG with the same name beside the .blend file.", "Миниатюры нет. Положите PNG или JPEG с тем же именем рядом с файлом .blend.");
+    const message = this.on ? L("Previews are available for local files.", "Предпросмотр доступен для локальных файлов.")
+      : state?.loading ? L("Loading preview…", "Загружаю предпросмотр…")
+      : state?.failed ? L("Could not read the preview.", "Не удалось прочитать предпросмотр.")
+      : this.ext === "blend"
+        ? L("No saved thumbnail. Place a PNG or JPEG with the same name beside the .blend file.", "Миниатюры нет. Положите PNG или JPEG с тем же именем рядом с файлом .blend.")
+        : L("Preview unavailable. Check the image format and the 8 MB preview limit.", "Предпросмотр недоступен. Проверьте формат изображения и лимит 8 МБ.");
     return div().p(16).text_color(t.dim).child(message);
   }
 
@@ -388,7 +391,7 @@ export default class FileTab extends View {
     this.syncDocument();
     this.watchDisk(cx);
     this.refreshEditorStyle(cx);
-    const t = theme(), md = ["md", "markdown"].includes(this.ext), blend = this.ext === "blend";
+    const t = theme(), md = ["md", "markdown"].includes(this.ext), filePreview = PREVIEW_EXT.has(this.ext);
     // theme switched (light/dark, another theme): re-derive the selection color
     if (this.code && this.selKey !== `${t.background}/${t.selection}`) {
       this.selKey = `${t.background}/${t.selection}`;
@@ -420,10 +423,10 @@ export default class FileTab extends View {
           .child(btn("ft-prev", L("Preview", "Превью"), (_e, cx) => { this.preview = true; cx.notify(); }, this.preview)))
         .when(Boolean(this.code) && this.editable && !this.removed, (el) => el.child(btn("ft-save", this.saving ? L("Saving…", "Сохраняю…") : this.dirty() ? L(`Save ${shortcut("⌘S", "Ctrl+S")}`, `Сохранить ${shortcut("⌘S", "Ctrl+S")}`) : L("Saved", "Сохранено"), (_e, cx) => this.save(cx), this.dirty())))
         .when(Boolean(this.code) && !this.editable, (el) => el.child(div().text_size(fontSize("fileTab.hint")).text_color(t.dim).child(L("read only", "только чтение"))))
-        .when(blend && !this.on && !this.removed, el => el.child(btn("ft-refresh-blend", L("Refresh preview", "Обновить превью"), (_e, cx) => { this.loadBlend(cx); cx.notify(); })))
-        .when(!this.on && !blend, (el) => el.child(btn("ft-open", L("Open in ▾", "Открыть в ▾"), (_e, cx) => { this.openMenu = !this.openMenu; cx.notify(); }, this.openMenu))))
+        .when(filePreview && !this.on && !this.removed, el => el.child(btn("ft-refresh-preview", L("Refresh preview", "Обновить превью"), (_e, cx) => { this.loadPreview(cx); cx.notify(); })))
+        .when(!this.on && !filePreview, (el) => el.child(btn("ft-open", L("Open in ▾", "Открыть в ▾"), (_e, cx) => { this.openMenu = !this.openMenu; cx.notify(); }, this.openMenu))))
       .when(Boolean(this.removed), el => el.child(div().px(14).py(8).text_color(t.blocked).child(L("The file was moved to the Trash. The tab keeps its contents for viewing.", "Файл перемещён в корзину. Содержимое вкладки сохранено для просмотра."))))
-      .child(blend ? this.blendPreview(t, cx) : this.code
+      .child(filePreview ? this.renderPreview(t, cx) : this.code
         ? (this.preview
           ? div().id("ft-md").flex_1().min_h(0).overflow_y_scrollbar().px(28).py(18).child(this.markdownPreview(cx))
           : div().id("ft-editor").flex_1().min_h(0).px(6)
@@ -432,7 +435,7 @@ export default class FileTab extends View {
               .child(Editor.new(this.code).size_full()))
         : div().p(16).text_color(this.error ? t.blocked : t.dim).child(this.error ?? L("Opening…", "Открываю…")))
       // the "Открыть в" dropdown: a small box under the button, over the text
-      .when(this.openMenu && !this.on && !blend, (el) => el.child(
+      .when(this.openMenu && !this.on && !filePreview, (el) => el.child(
         v_flex().id("ft-menu").absolute().top(38).right(12).w(170).p(4).gap(2)
           .rounded(radius(9)).border_1().border_color(t.border).bg(t.popover).shadow_lg()
           .on_mouse_down_out((_e, cx) => { this.openMenu = false; cx.notify(); })

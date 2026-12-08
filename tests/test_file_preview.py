@@ -6,11 +6,23 @@ import unittest
 from pathlib import Path
 
 
-helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "mods/file-tab/blend-preview.py"))
+helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "mods/file-tab/file-preview.py"))
 preview = helper["preview"]
 
 
-class BlendPreview(unittest.TestCase):
+class FilePreview(unittest.TestCase):
+    def test_direct_jpeg_preview_preserves_original_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "План.JPG"
+            content = b"\xff\xd8\xff\xe0fixture"
+            image.write_bytes(content)
+            result = preview(image, root)
+            self.assertEqual(result["source"], image.name)
+            self.assertEqual((root / result["asset"]).read_bytes(), content)
+            image.write_text("Not a JPEG", encoding="utf-8")
+            self.assertIsNone(preview(image, root))
+
     def test_thumbnail_from_gzip_and_modern_blender_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
